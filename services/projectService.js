@@ -1,6 +1,9 @@
-const { Op } = require("@sequelize/core");
+const { Op, UniqueConstraintError } = require("@sequelize/core");
 
 const Project = require("../models/Project");
+const ProjectType = require("../models/ProjectType");
+const Company = require("../models/Company");
+const { PROJECT_TYPES } = require("../validations/project.validation");
 const Client = require("../models/Client");
 const Employee = require("../models/Employee");
 const User = require("../models/User");
@@ -115,7 +118,8 @@ const projectIncludes = [
       {
         model: User,
         as: "user",
-        required: true,
+        // false: a project without a lead must still load (and show in lists)
+        required: false,
         attributes: [
           "id",
           "firstName",
@@ -163,6 +167,101 @@ const projectIncludes = [
 ];
 
 // --------------------------------------------------
+// Project types (P7) — the dropdown list, per company
+// --------------------------------------------------
+
+// A company with no types yet (e.g. created after migration 050) gets the
+// starting list, so the dropdown is never empty.
+async function ensureDefaultTypes(companyId, transaction) {
+  const count = await ProjectType.count({ where: { companyId }, transaction });
+  if (count > 0) return;
+
+  await ProjectType.bulkCreate(
+    PROJECT_TYPES.map((name) => ({ companyId, name })),
+    { transaction, ignoreDuplicates: true },
+  );
+}
+
+async function listProjectTypes(companyId, transaction) {
+  await ensureDefaultTypes(companyId, transaction);
+
+  return ProjectType.findAll({
+    where: { companyId },
+    order: [["name", "ASC"]],
+    transaction,
+  });
+}
+
+// Add a type from the form. Same name (any case) → returns the existing one.
+async function addProjectType(companyId, name, userId) {
+  if (!companyId) {
+    throw createError("Company ID is required", 400);
+  }
+
+  const cleanName = String(name || "").trim().replace(/\s+/g, " ");
+
+  const types = await listProjectTypes(companyId);
+  const existing = types.find(
+    (type) => type.name.toLowerCase() === cleanName.toLowerCase(),
+  );
+
+  if (existing) {
+    return { type: { uuid: existing.uuid, name: existing.name }, created: false };
+  }
+
+  try {
+    const type = await ProjectType.create({
+      companyId,
+      name: cleanName,
+      createdBy: userId || null,
+    });
+
+    logger.info("Project type added", { companyId, name: cleanName });
+
+    return { type: { uuid: type.uuid, name: type.name }, created: true };
+  } catch (error) {
+    // Someone added the same name a moment ago
+    if (error instanceof UniqueConstraintError) {
+      const type = await ProjectType.findOne({ where: { companyId, name: cleanName } });
+      if (type) return { type: { uuid: type.uuid, name: type.name }, created: false };
+    }
+    throw error;
+  }
+}
+
+// --------------------------------------------------
+// Project code (P7) — PRJ-0001, PRJ-0002, ... per company
+// --------------------------------------------------
+
+// A unique-index error on projects (company_id, code)
+function isCodeConflict(error) {
+  if (!(error instanceof UniqueConstraintError)) return false;
+  const detail = [
+    error.cause?.constraint,
+    error.parent?.constraint,
+    error.original?.constraint,
+    JSON.stringify(error.fields || {}),
+  ].join(" ");
+  return detail.includes("code");
+}
+
+async function nextProjectCode(companyId, transaction) {
+  const rows = await Project.findAll({
+    where: { companyId, code: { [Op.like]: "PRJ-%" } },
+    attributes: ["code"],
+    raw: true,
+    transaction,
+  });
+
+  const highest = rows.reduce((max, row) => {
+    const match = /^PRJ-(\d+)$/.exec(row.code || "");
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0);
+
+  return `PRJ-${String(highest + 1).padStart(4, "0")}`;
+}
+
+// --------------------------------------------------
 // Format Project Response
 // --------------------------------------------------
 function formatProject(project) {
@@ -183,9 +282,18 @@ function formatProject(project) {
 
     name: project.name,
 
+    code: project.code,
+
     tier: project.tier,
 
     projectType: project.projectType,
+
+    // Client-side coordinator (P7)
+    coordinatorName: project.coordinatorName || null,
+
+    coordinatorPhone: project.coordinatorPhone || null,
+
+    coordinatorEmail: project.coordinatorEmail || null,
 
     status: project.status,
 
@@ -294,10 +402,19 @@ function formatProject(project) {
       : null,
   };
 }
-async function prepareProjectData(companyId, data, currentProject = null) {
+async function prepareProjectData(
+  companyId,
+  data,
+  currentProject = null,
+  transaction = undefined,
+) {
   const errors = {};
 
   const {
+    code,
+    coordinatorName,
+    coordinatorPhone,
+    coordinatorEmail,
     clientUuid,
     projectLeadUuid,
     name,
@@ -399,6 +516,31 @@ async function prepareProjectData(companyId, data, currentProject = null) {
   }
 
   // --------------------------------------------------
+  // Project type — must be in the company's list.
+  // Editing a project may keep an old type that is no longer listed.
+  // --------------------------------------------------
+
+  const types = await listProjectTypes(companyId, transaction);
+  const requestedType = String(projectType || "").trim();
+  const matchedType = types.find(
+    (type) => type.name.toLowerCase() === requestedType.toLowerCase(),
+  );
+
+  let finalType = matchedType ? matchedType.name : null;
+
+  if (
+    !finalType &&
+    currentProject?.projectType &&
+    currentProject.projectType.toLowerCase() === requestedType.toLowerCase()
+  ) {
+    finalType = currentProject.projectType;
+  }
+
+  if (!finalType) {
+    errors.projectType = "Select a project type from the list (or add it first)";
+  }
+
+  // --------------------------------------------------
   // Dates
   // --------------------------------------------------
 
@@ -488,6 +630,33 @@ async function prepareProjectData(companyId, data, currentProject = null) {
   }
 
   // --------------------------------------------------
+  // Project code — empty keeps the current code (edit) or is generated
+  // on create; a typed code must be unused in this company.
+  // --------------------------------------------------
+
+  const requestedCode = code ? String(code).trim().toUpperCase() : "";
+
+  if (requestedCode && requestedCode !== currentProject?.code) {
+    const codeWhere = { companyId, code: requestedCode };
+
+    if (currentProject?.id) {
+      codeWhere.id = { [Op.ne]: currentProject.id };
+    }
+
+    const codeTaken = await Project.findOne({ where: codeWhere, transaction });
+
+    if (codeTaken) {
+      throw createError("Validation failed.", 409, [
+        { field: "code", message: "Another project already uses this code" },
+      ]);
+    }
+  }
+
+  // Optional text: undefined (field not sent) keeps the current value
+  const keepOrClean = (value, current) =>
+    value === undefined ? current ?? null : String(value ?? "").trim() || null;
+
+  // --------------------------------------------------
   // Completed Project = 100%
   // --------------------------------------------------
 
@@ -504,9 +673,20 @@ async function prepareProjectData(companyId, data, currentProject = null) {
 
     name: normalizedName,
 
+    ...(requestedCode ? { code: requestedCode } : {}),
+
+    coordinatorName: keepOrClean(coordinatorName, currentProject?.coordinatorName),
+
+    coordinatorPhone: keepOrClean(coordinatorPhone, currentProject?.coordinatorPhone),
+
+    coordinatorEmail: keepOrClean(
+      coordinatorEmail === undefined ? undefined : String(coordinatorEmail || "").toLowerCase(),
+      currentProject?.coordinatorEmail,
+    ),
+
     tier,
 
-    projectType,
+    projectType: finalType,
 
     startDate: formattedStartDate,
 
@@ -518,12 +698,11 @@ async function prepareProjectData(companyId, data, currentProject = null) {
 
     progress: finalProgress,
 
-    description: description?.trim() || null,
+    description: keepOrClean(description, currentProject?.description),
 
-    // New fields
-    githubRepos: githubRepos?.trim() || null,
+    githubRepos: keepOrClean(githubRepos, currentProject?.githubRepos),
 
-    serverUrl: serverUrl?.trim() || null,
+    serverUrl: keepOrClean(serverUrl, currentProject?.serverUrl),
   };
 }
 
@@ -625,7 +804,14 @@ async function getOptions(companyId) {
       order: [["id", "ASC"]],
     });
 
+    const projectTypes = await listProjectTypes(companyId);
+
     return {
+      projectTypes: projectTypes.map((type) => ({
+        uuid: type.uuid,
+        name: type.name,
+      })),
+
       clients: clients.map((client) => ({
         uuid: client.uuid,
 
@@ -732,6 +918,9 @@ async function listProjects(
 
       where[Op.or] = [
         { name: pattern },
+        { code: pattern },
+        { coordinatorName: pattern },
+        { projectType: pattern },
         { description: pattern },
         { status: pattern },
         { tier: pattern },
@@ -906,7 +1095,15 @@ async function createProject(companyId, data, userId, file) {
       throw createError("Project name is required", 400);
     }
 
-    const values = await prepareProjectData(companyId, data);
+    // One project created at a time per company, so two people can't get
+    // the same generated code.
+    await Company.findByPk(companyId, { transaction, lock: "UPDATE" });
+
+    const values = await prepareProjectData(companyId, data, null, transaction);
+
+    if (!values.code) {
+      values.code = await nextProjectCode(companyId, transaction);
+    }
 
     const project = await Project.create(
       {
@@ -1002,6 +1199,12 @@ async function createProject(companyId, data, userId, file) {
       await transaction.rollback();
     }
 
+    if (isCodeConflict(error)) {
+      throw createError("Validation failed.", 409, [
+        { field: "code", message: "Another project already uses this code" },
+      ]);
+    }
+
     logger.error("Failed to create project", {
       companyId,
       error: error.message,
@@ -1039,7 +1242,7 @@ async function updateProject(projectUuid, companyId, data, userId, file) {
       throw createError("Project not found", 404);
     }
 
-    const values = await prepareProjectData(companyId, data, project);
+    const values = await prepareProjectData(companyId, data, project, transaction);
     const previousLeadId = project.projectLeadId;
     await project.update(values, { transaction });
 
@@ -1161,6 +1364,12 @@ async function updateProject(projectUuid, companyId, data, userId, file) {
       await transaction.rollback();
     }
 
+    if (isCodeConflict(error)) {
+      throw createError("Validation failed.", 409, [
+        { field: "code", message: "Another project already uses this code" },
+      ]);
+    }
+
     logger.error("Failed to update project", {
       companyId,
       projectUuid,
@@ -1231,6 +1440,7 @@ async function deleteProject(uuid, companyId) {
 // --------------------------------------------------
 
 module.exports = {
+  addProjectType,
   getOptions,
   listProjects,
   getProject,

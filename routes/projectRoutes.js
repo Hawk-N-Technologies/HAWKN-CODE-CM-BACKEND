@@ -8,6 +8,7 @@ const brdUpload = require("../middleware/brdUpload");
 
 const {
   projectSchema,
+  projectTypeSchema,
   listProjectsQuerySchema,
 } = require("../validations/project.validation");
 
@@ -21,6 +22,14 @@ router.get(
   "/options",
   authenticate(["admin", "bde"]),
   projectController.getOptions,
+);
+
+// Add a project type from the form — keep ABOVE "/:uuid"
+router.post(
+  "/types",
+  authenticate(["admin", "bde"]),
+  validate(projectTypeSchema),
+  projectController.addProjectType,
 );
 
 // List: ?status= (optional)
@@ -40,12 +49,6 @@ router.post(
   "/",
   authenticate(["admin", "bde"]),
   brdUpload.single("brdFile"),
-  (req, res, next) => {
-    console.log("CONTENT TYPE:", req.headers["content-type"]);
-    console.log("BODY AFTER MULTER:", req.body);
-    console.log("FILE AFTER MULTER:", req.file);
-    next();
-  },
   validate(projectSchema),
   projectController.createProject,
 );
