@@ -69,6 +69,32 @@ async function getOptions(req, res, next) {
 }
 
 // --------------------------------------------------
+// Add Project Type (P7)
+// POST /api/admin/projects/types   { name }
+// 201 = added, 200 = already existed (same name, any case)
+// --------------------------------------------------
+
+async function addProjectType(req, res, next) {
+  try {
+    const { type, created } = await projectService.addProjectType(
+      req.user.companyId,
+      req.body.name,
+      req.user.userId,
+    );
+
+    return res.status(created ? 201 : 200).json({
+      success: true,
+      message: created
+        ? `Project type "${type.name}" added`
+        : `Project type "${type.name}" already exists`,
+      data: type,
+    });
+  } catch (error) {
+    return handleError(error, res, next, "Add project type failed", req);
+  }
+}
+
+// --------------------------------------------------
 // Get All Projects
 // GET /api/admin/projects
 // --------------------------------------------------
@@ -217,6 +243,7 @@ async function deleteProject(req, res, next) {
 // --------------------------------------------------
 
 module.exports = {
+  addProjectType,
   getOptions,
   listProjects,
   getProject,

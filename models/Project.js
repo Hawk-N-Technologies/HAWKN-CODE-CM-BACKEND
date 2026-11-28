@@ -34,6 +34,31 @@ const Project = sequelize.define(
       allowNull: false,
     },
 
+    // Short project code, unique per company (e.g. PRJ-0007)
+    code: {
+      type: DataTypes.STRING(30),
+      allowNull: false,
+    },
+
+    // Client-side coordinator for this project (all optional)
+    coordinatorName: {
+      type: DataTypes.STRING(150),
+      allowNull: true,
+      field: "coordinator_name",
+    },
+
+    coordinatorPhone: {
+      type: DataTypes.STRING(20),
+      allowNull: true,
+      field: "coordinator_phone",
+    },
+
+    coordinatorEmail: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+      field: "coordinator_email",
+    },
+
     projectLeadId: {
       type: DataTypes.INTEGER,
       allowNull: true,

@@ -16,6 +16,8 @@ const STATUSES = [
   "Cancelled",
 ];
 
+// Starting list for the "Project type" dropdown. The live list is the
+// project_types table (P7) — admin / BDE can add more from the form.
 const PROJECT_TYPES = [
   "Web Application",
   "Mobile Application",
@@ -26,6 +28,12 @@ const PROJECT_TYPES = [
   "E-commerce",
   "Other",
 ];
+
+// Project code: letters, numbers, "-" or "_", stored in capitals (e.g. PRJ-0007)
+const PROJECT_CODE_REGEX = /^[A-Za-z0-9][A-Za-z0-9_-]{1,29}$/;
+
+// Phone: digits with optional +, spaces, dashes, brackets
+const PHONE_REGEX = /^\+?[0-9][0-9\s()-]{5,18}[0-9]$/;
 
 const optionalDate = (label) =>
   Joi.date()
@@ -97,13 +105,46 @@ const projectSchema = Joi.object({
       "any.only": `Tier must be one of: ${TIERS.join(", ")}`,
     }),
 
-  projectType: Joi.string()
-    .valid(...PROJECT_TYPES)
-    .required()
+  // Must be one of the company's project types (checked in the service)
+  projectType: Joi.string().trim().min(2).max(100).required().messages({
+    "any.required": "Select a project type",
+    "string.empty": "Select a project type",
+    "string.min": "Select a project type",
+    "string.max": "Project type is too long (max 100)",
+  }),
+
+  // Optional: left empty → the server generates the next PRJ-0001 style code
+  code: Joi.string()
+    .trim()
+    .uppercase()
+    .pattern(PROJECT_CODE_REGEX)
+    .allow("", null)
     .messages({
-      "any.only": `Project type must be one of: ${PROJECT_TYPES.join(", ")}`,
-      "any.required": "Select a project type",
-      "string.empty": "Select a project type",
+      "string.pattern.base":
+        "Code: 2–30 letters, numbers, - or _ (e.g. PRJ-0012)",
+    }),
+
+  coordinatorName: Joi.string().trim().max(150).allow("", null).messages({
+    "string.max": "Coordinator name is too long (max 150)",
+  }),
+
+  coordinatorPhone: Joi.string()
+    .trim()
+    .pattern(PHONE_REGEX)
+    .allow("", null)
+    .messages({
+      "string.pattern.base": "Enter a valid phone number",
+    }),
+
+  coordinatorEmail: Joi.string()
+    .trim()
+    .lowercase()
+    .email({ tlds: { allow: false } })
+    .max(255)
+    .allow("", null)
+    .messages({
+      "string.email": "Enter a valid email address",
+      "string.max": "Email is too long (max 255)",
     }),
 
   startDate: optionalDate("Start date"),
@@ -154,6 +195,18 @@ const projectSchema = Joi.object({
     },
   });
 
+// Add a new project type from the form: POST /api/admin/projects/types
+const projectTypeSchema = Joi.object({
+  name: Joi.string().trim().min(2).max(100).required().messages({
+    "any.required": "Type name is required",
+    "string.empty": "Type name is required",
+    "string.min": "Type name is too short",
+    "string.max": "Type name is too long (max 100)",
+  }),
+})
+  .required()
+  .prefs({ errors: { wrap: { label: false } } });
+
 const listProjectsQuerySchema = Joi.object({
   status: Joi.string()
     .valid(...STATUSES)
@@ -167,5 +220,6 @@ module.exports = {
   STATUSES,
   PROJECT_TYPES,
   projectSchema,
+  projectTypeSchema,
   listProjectsQuerySchema,
 };

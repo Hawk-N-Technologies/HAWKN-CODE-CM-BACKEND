@@ -1392,3 +1392,203 @@ describe("Production readiness", () => {
     assert.equal((await one(`SELECT count(*)::int AS n FROM users WHERE email = 'second@livecompany.test'`)).n, 0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// P7 — Project setup: code, type list, coordinator
+// ---------------------------------------------------------------------------
+
+describe("Project setup (P7)", () => {
+  const clientUuid = async (session, name) =>
+    (await session.request("GET", "/admin/projects/options")).body.data.clients.find(
+      (item) => item.name === name,
+    ).uuid;
+
+  it("gives every project a code: PRJ-0001, PRJ-0002 … counted per company", async () => {
+    const a = await one(`SELECT code FROM projects WHERE uuid = :uuid`, { uuid: D.projectA.uuid });
+    const a2 = await one(`SELECT code FROM projects WHERE uuid = :uuid`, { uuid: D.projectA2.uuid });
+    const b = await one(`SELECT code FROM projects WHERE uuid = :uuid`, { uuid: D.projectB.uuid });
+
+    assert.equal(a.code, "PRJ-0001");
+    assert.equal(a2.code, "PRJ-0002");
+    assert.equal(b.code, "PRJ-0001", "company B has its own numbering");
+    assert.equal(D.projectA.code, "PRJ-0001", "the API returns the code");
+  });
+
+  it("accepts a typed code (saved in capitals) and refuses one already used", async () => {
+    const alpha = await clientUuid(S.adminA, "Alpha Client");
+
+    const custom = await S.adminA.request("POST", "/admin/projects", {
+      name: "Coded Project",
+      clientUuid: alpha,
+      projectType: "Website",
+      code: "web-01",
+    });
+    assert.equal(custom.status, 201, JSON.stringify(custom.body));
+    assert.equal(custom.body.data.code, "WEB-01");
+    assert.equal(custom.body.data.projectLead, null, "no lead chosen");
+
+    // A project without a lead still opens and still shows in the list
+    assert.equal((await S.adminA.request("GET", `/admin/projects/${custom.body.data.uuid}`)).status, 200);
+    const listed = await S.adminA.request("GET", "/admin/projects?search=Coded%20Project&limit=100");
+    assert.ok(listed.body.data.projects.some((project) => project.code === "WEB-01"));
+
+    const duplicate = await S.adminA.request("POST", "/admin/projects", {
+      name: "Coded Project 2",
+      clientUuid: alpha,
+      projectType: "Website",
+      code: "WEB-01",
+    });
+    assert.equal(duplicate.status, 409);
+    assert.equal(duplicate.body.errors[0].field, "code");
+
+    const bad = await S.adminA.request("POST", "/admin/projects", {
+      name: "Coded Project 3",
+      clientUuid: alpha,
+      projectType: "Website",
+      code: "has space",
+    });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.errors[0].field, "code");
+
+    // Another company may use the same code
+    const beta = await clientUuid(S.adminB, "Beta Client");
+    const other = await S.adminB.request("POST", "/admin/projects", {
+      name: "B Coded",
+      clientUuid: beta,
+      projectType: "Website",
+      code: "WEB-01",
+    });
+    assert.equal(other.status, 201, JSON.stringify(other.body));
+
+    // The next generated code skips past typed PRJ- codes
+    const next = await S.adminA.request("POST", "/admin/projects", {
+      name: "After Custom",
+      clientUuid: alpha,
+      projectType: "Website",
+    });
+    assert.equal(next.status, 201);
+    assert.equal(next.body.data.code, "PRJ-0003");
+    D.codedProject = custom.body.data;
+  });
+
+  it("editing: empty code keeps it, a used code is refused, other fields are kept", async () => {
+    const alpha = await clientUuid(S.adminA, "Alpha Client");
+    const base = {
+      name: "Coded Project",
+      clientUuid: alpha,
+      projectType: "Website",
+      githubRepos: "https://github.com/hawkn/coded",
+    };
+
+    const first = await S.adminA.request("PUT", `/admin/projects/${D.codedProject.uuid}`, {
+      ...base,
+      code: "",
+    });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.body.data.code, "WEB-01");
+    assert.equal(first.body.data.githubRepos, "https://github.com/hawkn/coded");
+
+    // A form that doesn't send githubRepos (older BD form) doesn't wipe it
+    const partial = await S.adminA.request("PUT", `/admin/projects/${D.codedProject.uuid}`, {
+      name: "Coded Project",
+      clientUuid: alpha,
+      projectType: "Website",
+    });
+    assert.equal(partial.status, 200);
+    assert.equal(partial.body.data.githubRepos, "https://github.com/hawkn/coded");
+
+    const taken = await S.adminA.request("PUT", `/admin/projects/${D.codedProject.uuid}`, {
+      ...base,
+      code: "PRJ-0001",
+    });
+    assert.equal(taken.status, 409);
+    assert.equal(taken.body.errors[0].field, "code");
+  });
+
+  it("project type: only listed types; admin and BDE can add one; lists are per company", async () => {
+    const alpha = await clientUuid(S.adminA, "Alpha Client");
+
+    const options = (await S.adminA.request("GET", "/admin/projects/options")).body.data;
+    assert.ok(options.projectTypes.some((type) => type.name === "Website"));
+
+    const unknown = await S.adminA.request("POST", "/admin/projects", {
+      name: "Unknown Type",
+      clientUuid: alpha,
+      projectType: "Spaceship",
+    });
+    assert.equal(unknown.status, 400);
+    assert.equal(unknown.body.errors[0].field, "projectType");
+
+    const added = await S.adminA.request("POST", "/admin/projects/types", { name: "  SaaS   Platform " });
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    assert.equal(added.body.data.name, "SaaS Platform");
+
+    const again = await S.adminA.request("POST", "/admin/projects/types", { name: "saas platform" });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.data.uuid, added.body.data.uuid, "same type, not a duplicate");
+
+    const created = await S.adminA.request("POST", "/admin/projects", {
+      name: "SaaS One",
+      clientUuid: alpha,
+      projectType: "saas platform",
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.data.projectType, "SaaS Platform", "saved with the list's spelling");
+
+    const typesB = (await S.adminB.request("GET", "/admin/projects/options")).body.data.projectTypes;
+    assert.ok(!typesB.some((type) => type.name === "SaaS Platform"), "company B doesn't see it");
+
+    // BDE: add a type and create a project with it
+    const hash = await bcrypt.hash(PASSWORD, 10);
+    await createUser(D.companyA, "bde", "Bde", "P7", "bde.p7@test.com", hash);
+    const bde = await helpers.Session.login("bde.p7@test.com", PASSWORD);
+    const bdeType = await bde.request("POST", "/admin/projects/types", { name: "CRM" });
+    assert.equal(bdeType.status, 201);
+    const bdeProject = await bde.request("POST", "/admin/projects", {
+      name: "BDE CRM",
+      clientUuid: alpha,
+      projectType: "CRM",
+    });
+    assert.equal(bdeProject.status, 201, JSON.stringify(bdeProject.body));
+
+    // Other roles can't add types
+    assert.equal((await S.leadA.request("POST", "/admin/projects/types", { name: "X Type" })).status, 403);
+  });
+
+  it("saves the coordinator, checks phone/email, and search finds code + coordinator", async () => {
+    const alpha = await clientUuid(S.adminA, "Alpha Client");
+
+    const bad = await S.adminA.request("POST", "/admin/projects", {
+      name: "Coordinated",
+      clientUuid: alpha,
+      projectType: "Website",
+      coordinatorEmail: "not-an-email",
+      coordinatorPhone: "abc",
+    });
+    assert.equal(bad.status, 400);
+    assert.deepEqual(bad.body.errors.map((error) => error.field).sort(), ["coordinatorEmail", "coordinatorPhone"]);
+
+    const ok = await S.adminA.request("POST", "/admin/projects", {
+      name: "Coordinated",
+      clientUuid: alpha,
+      projectType: "Website",
+      code: "COORD-1",
+      coordinatorName: "Riya Shah",
+      coordinatorPhone: "+91 98765 43210",
+      coordinatorEmail: "Riya@Client.com",
+      deadline: "2027-03-31",
+      internalDeadline: "2027-03-15",
+    });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    assert.equal(ok.body.data.coordinatorName, "Riya Shah");
+    assert.equal(ok.body.data.coordinatorPhone, "+91 98765 43210");
+    assert.equal(ok.body.data.coordinatorEmail, "riya@client.com");
+    assert.equal(ok.body.data.deadline, "2027-03-31");
+    assert.equal(ok.body.data.internalDeadline, "2027-03-15");
+
+    const byCode = await S.adminA.request("GET", "/admin/projects?search=coord-1");
+    assert.equal(byCode.body.data.projects.length, 1);
+    const byCoordinator = await S.adminA.request("GET", "/admin/projects?search=riya");
+    assert.equal(byCoordinator.body.data.projects[0].code, "COORD-1");
+  });
+});
