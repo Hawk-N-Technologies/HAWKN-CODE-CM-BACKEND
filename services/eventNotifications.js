@@ -535,7 +535,28 @@ function trainingScheduled(training, change) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// P10 — Best performer of the month → the winner
+// ---------------------------------------------------------------------------
+
+function bestPerformerSelected({ companyId, employeeId, monthLabel, month, link, byUserId }) {
+  return safely("BEST_PERFORMER_SELECTED", async () => {
+    const recipients = await userIdsOfEmployees([employeeId], companyId);
+    if (!recipients.length) return;
+
+    await notify(companyId, recipients, {
+      type: "BEST_PERFORMER",
+      title: "Best performer of the month",
+      message: `Congratulations! You're the best performer of ${monthLabel}.`,
+      link,
+      eventKey: `best-performer-${month}-${employeeId}`,
+      metadata: { month },
+    }, byUserId);
+  });
+}
+
 module.exports = {
+  bestPerformerSelected,
   projectLeadAssigned,
   bugAssigned,
   bugToLead,

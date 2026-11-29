@@ -2198,3 +2198,165 @@ describe("Project resources + lead status ticking (P9)", () => {
     await S.leadA.request("PATCH", `/project-lead/statuses/${D.statusProject.uuid}/${build.uuid}`, { isDone: false });
   });
 });
+
+// ---------------------------------------------------------------------------
+// P10 — Best performer of the month + client sees their status steps
+// ---------------------------------------------------------------------------
+
+describe("Best performer of the month + client status steps (P10)", () => {
+  const bestPerformerService = require("../services/bestPerformerService");
+
+  // "YYYY-MM" for this month (India time) and n months earlier / later
+  const monthShift = (n) => {
+    const [y, m] = bestPerformerService.currentMonthStart().split("-").map(Number);
+    const d = new Date(Date.UTC(y, m - 1 + n, 1));
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+  };
+  const THIS_MONTH = monthShift(0);
+  const LAST_MONTH = monthShift(-1);
+  const NEXT_MONTH = monthShift(1);
+
+  const candidate = async (name) =>
+    (await S.adminA.request("GET", "/best-performers/candidates")).body.data.find(
+      (person) => person.name === name,
+    );
+
+  it("candidates: active staff of the company only (no clients, no other company)", async () => {
+    const res = await S.adminA.request("GET", "/best-performers/candidates");
+    assert.equal(res.status, 200);
+    const names = res.body.data.map((person) => person.name);
+    assert.ok(names.includes("Lead A") && names.includes("Team Dev") && names.includes("Tester A"));
+    assert.ok(!names.includes("Lead B"), "other company");
+    assert.ok(!names.some((name) => name.includes("Alpha")), "no clients");
+    assert.equal(res.body.data.find((p) => p.name === "Tester A").role, "Tester");
+
+    assert.equal((await S.leadA.request("GET", "/best-performers/candidates")).status, 403);
+  });
+
+  it("admin picks this month's best performer; every staff role sees it; clients can't", async () => {
+    const empty = await S.teamDev.request("GET", "/best-performers/latest");
+    assert.equal(empty.status, 200);
+    assert.equal(empty.body.data, null, "nothing chosen yet");
+
+    const leadA = await candidate("Lead A");
+    const set = await S.adminA.request("PUT", "/best-performers", {
+      employeeUuid: leadA.uuid,
+      month: THIS_MONTH,
+      note: "  Shipped the client portal  ",
+    });
+    assert.equal(set.status, 201, JSON.stringify(set.body));
+    assert.equal(set.body.data.employee.name, "Lead A");
+    assert.equal(set.body.data.month, THIS_MONTH);
+    assert.equal(set.body.data.note, "Shipped the client portal");
+    assert.equal(set.body.data.isCurrentMonth, true);
+    assert.match(set.body.data.monthLabel, /^[A-Z][a-z]+ \d{4}$/);
+
+    for (const session of [S.teamDev, S.testerA, S.hrA ?? S.adminA, S.leadA]) {
+      const latest = await session.request("GET", "/best-performers/latest");
+      assert.equal(latest.status, 200);
+      assert.equal(latest.body.data.employee.name, "Lead A");
+    }
+
+    assert.equal((await S.clientA.request("GET", "/best-performers/latest")).status, 403);
+    assert.equal((await S.clientA.request("GET", "/best-performers")).status, 403);
+    assert.equal(
+      (await S.teamDev.request("PUT", "/best-performers", { employeeUuid: leadA.uuid, month: THIS_MONTH })).status,
+      403,
+    );
+
+    // The winner was notified, with a link to their own page
+    const note = await one(
+      `SELECT n.title, n.link FROM notifications n JOIN users u ON u.id = n.recipient_user_id
+       WHERE u.email = 'lead.a@test.com' AND n.type = 'BEST_PERFORMER'`,
+    );
+    assert.equal(note.title, "Best performer of the month");
+    assert.equal(note.link, "/developer/best-performers");
+  });
+
+  it("one per month: choosing again replaces it; earlier months can be filled in", async () => {
+    const teamDev = await candidate("Team Dev");
+    const replaced = await S.adminA.request("PUT", "/best-performers", {
+      employeeUuid: teamDev.uuid,
+      month: THIS_MONTH,
+    });
+    assert.equal(replaced.status, 200, "replaced, not added");
+    assert.equal(replaced.body.data.employee.name, "Team Dev");
+    assert.equal(replaced.body.data.note, null);
+
+    const tester = await candidate("Tester A");
+    const past = await S.adminA.request("PUT", "/best-performers", {
+      employeeUuid: tester.uuid,
+      month: LAST_MONTH,
+    });
+    assert.equal(past.status, 201);
+    assert.equal(past.body.data.isCurrentMonth, false);
+
+    const list = await S.testerA.request("GET", "/best-performers");
+    assert.deepEqual(
+      list.body.data.map((award) => [award.month, award.employee.name]),
+      [
+        [THIS_MONTH, "Team Dev"],
+        [LAST_MONTH, "Tester A"],
+      ],
+      "newest month first, one row per month",
+    );
+
+    const latest = await S.leadA.request("GET", "/best-performers/latest");
+    assert.equal(latest.body.data.employee.name, "Team Dev");
+  });
+
+  it("validation: no future months, bad months, non-staff, other company, long notes", async () => {
+    const teamDev = await candidate("Team Dev");
+
+    const future = await S.adminA.request("PUT", "/best-performers", { employeeUuid: teamDev.uuid, month: NEXT_MONTH });
+    assert.equal(future.status, 400);
+    assert.equal(future.body.errors[0].field, "month");
+
+    const badMonth = await S.adminA.request("PUT", "/best-performers", { employeeUuid: teamDev.uuid, month: "2026-13" });
+    assert.equal(badMonth.status, 400);
+
+    const longNote = await S.adminA.request("PUT", "/best-performers", {
+      employeeUuid: teamDev.uuid,
+      month: THIS_MONTH,
+      note: "x".repeat(301),
+    });
+    assert.equal(longNote.status, 400);
+
+    // Company B's employee can't be chosen by company A
+    const leadB = (await S.adminB.request("GET", "/best-performers/candidates")).body.data.find((p) => p.name === "Lead B");
+    const otherCompany = await S.adminA.request("PUT", "/best-performers", { employeeUuid: leadB.uuid, month: THIS_MONTH });
+    assert.equal(otherCompany.status, 400);
+    assert.equal(otherCompany.body.errors[0].field, "employeeUuid");
+
+    // Company B sees none of company A's awards
+    assert.deepEqual((await S.adminB.request("GET", "/best-performers")).body.data, []);
+  });
+
+  it("removing an award: admin only, own company; latest falls back to the earlier month", async () => {
+    const list = (await S.adminA.request("GET", "/best-performers")).body.data;
+    const current = list.find((award) => award.month === THIS_MONTH);
+
+    assert.equal((await S.adminB.request("DELETE", `/best-performers/${current.uuid}`)).status, 404);
+    assert.equal((await S.leadA.request("DELETE", `/best-performers/${current.uuid}`)).status, 403);
+    assert.equal((await S.adminA.request("DELETE", "/best-performers/not-a-uuid")).status, 404);
+
+    assert.equal((await S.adminA.request("DELETE", `/best-performers/${current.uuid}`)).status, 200);
+
+    const latest = await S.teamDev.request("GET", "/best-performers/latest");
+    assert.equal(latest.body.data.month, LAST_MONTH);
+    assert.equal(latest.body.data.employee.name, "Tester A");
+  });
+
+  it("add-on: a client sees the client status steps of THEIR project only — never internal ones", async () => {
+    // D.statusProject (P8 tests) belongs to Alpha Client and has both lists
+    const res = await S.clientA.request("GET", `/client/projects/${D.statusProject.uuid}/statuses`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(Object.keys(res.body.data), ["client"]);
+    assert.deepEqual(res.body.data.client.items.map((item) => item.name), ["UAT", "Handover"]);
+    assert.ok(!JSON.stringify(res.body).includes("Build"), "no internal status names");
+
+    assert.equal((await S.clientA.request("GET", `/client/projects/${D.projectB.uuid}/statuses`)).status, 404);
+    assert.equal((await S.clientA.request("GET", `/client/projects/nope/statuses`)).status, 400);
+    assert.equal((await S.adminA.request("GET", `/client/projects/${D.statusProject.uuid}/statuses`)).status, 403);
+  });
+});
