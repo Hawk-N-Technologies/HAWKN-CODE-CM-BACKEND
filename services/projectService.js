@@ -4,6 +4,7 @@ const Project = require("../models/Project");
 const ProjectType = require("../models/ProjectType");
 const Company = require("../models/Company");
 const { PROJECT_TYPES } = require("../validations/project.validation");
+const projectStatusService = require("./projectStatusService");
 const Client = require("../models/Client");
 const Employee = require("../models/Employee");
 const User = require("../models/User");
@@ -298,6 +299,12 @@ function formatProject(project) {
     status: project.status,
 
     progress: Number(project.progress),
+
+    // % of client statuses done (P8); null = no client statuses
+    clientProgress:
+      project.clientProgress === null || project.clientProgress === undefined
+        ? null
+        : Number(project.clientProgress),
 
     description: project.description,
 
@@ -806,7 +813,12 @@ async function getOptions(companyId) {
 
     const projectTypes = await listProjectTypes(companyId);
 
+    // P8: "pick or add" status names → { client: [...], internal: [...] }
+    const statusOptions = await projectStatusService.listOptions(companyId);
+
     return {
+      statusOptions,
+
       projectTypes: projectTypes.map((type) => ({
         uuid: type.uuid,
         name: type.name,
@@ -1063,7 +1075,12 @@ async function getProject(uuid, companyId) {
       throw createError("Project not found", 404);
     }
 
-    return formatProject(project);
+    return {
+      ...formatProject(project),
+
+      // P8: { client, internal } → { items, total, done, percent, current }
+      statuses: await projectStatusService.getProjectStatuses(project.id),
+    };
   } catch (error) {
     logger.error("Failed to fetch project", {
       companyId,
@@ -1112,6 +1129,9 @@ async function createProject(companyId, data, userId, file) {
       },
       { transaction },
     );
+
+    // P8: client / internal statuses (optional) → also sets the progress %
+    await projectStatusService.saveStatuses(project, data.statuses, userId, transaction);
 
     let brd = null;
     let brdVersion = null;
@@ -1245,6 +1265,10 @@ async function updateProject(projectUuid, companyId, data, userId, file) {
     const values = await prepareProjectData(companyId, data, project, transaction);
     const previousLeadId = project.projectLeadId;
     await project.update(values, { transaction });
+
+    // P8: statuses sent → replace those lists; always re-sync progress, so a
+    // project with internal statuses keeps its calculated %
+    await projectStatusService.saveStatuses(project, data.statuses, userId, transaction);
 
     let brd = null;
     let brdVersion = null;

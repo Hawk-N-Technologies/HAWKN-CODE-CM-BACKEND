@@ -1,5 +1,6 @@
 const Joi = require("joi");
 const projectService = require("../services/projectService");
+const projectStatusService = require("../services/projectStatusService");
 const logger = require("../utils/logger");
 
 // --------------------------------------------------
@@ -91,6 +92,32 @@ async function addProjectType(req, res, next) {
     });
   } catch (error) {
     return handleError(error, res, next, "Add project type failed", req);
+  }
+}
+
+// --------------------------------------------------
+// Tick / untick one status (P8)
+// PATCH /api/admin/projects/:uuid/statuses/:statusUuid   { isDone }
+// Returns the fresh { client, internal } lists with their %.
+// --------------------------------------------------
+
+async function setStatusDone(req, res, next) {
+  try {
+    const statuses = await projectStatusService.setStatusDone(
+      req.params.uuid,
+      req.params.statusUuid,
+      req.body.isDone,
+      req.user.companyId,
+      req.user.userId,
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: req.body.isDone ? "Marked as done" : "Marked as not done",
+      data: statuses,
+    });
+  } catch (error) {
+    return handleError(error, res, next, "Update project status failed", req);
   }
 }
 
@@ -244,6 +271,7 @@ async function deleteProject(req, res, next) {
 
 module.exports = {
   addProjectType,
+  setStatusDone,
   getOptions,
   listProjects,
   getProject,

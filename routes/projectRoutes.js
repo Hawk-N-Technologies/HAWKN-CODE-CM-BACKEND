@@ -9,6 +9,7 @@ const brdUpload = require("../middleware/brdUpload");
 const {
   projectSchema,
   projectTypeSchema,
+  statusDoneSchema,
   listProjectsQuerySchema,
 } = require("../validations/project.validation");
 
@@ -61,6 +62,14 @@ router.put(
 );
 
 // Only Planning / Cancelled projects
+// P8: tick / untick a client or internal status
+router.patch(
+  "/:uuid/statuses/:statusUuid",
+  authenticate(["admin", "bde"]),
+  validate(statusDoneSchema),
+  projectController.setStatusDone,
+);
+
 router.delete(
   "/:uuid",
   authenticate(["admin"]),
