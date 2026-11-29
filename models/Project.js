@@ -130,6 +130,14 @@ const Project = sequelize.define(
       },
     },
 
+    // % of client statuses done (P8). null = no client statuses set up.
+    // The internal-status % is written to "progress".
+    clientProgress: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      field: "client_progress",
+    },
+
     description: {
       type: DataTypes.TEXT,
       allowNull: true,

@@ -100,6 +100,7 @@ async function getProjectPhases(userId, companyId, projectUuid) {
       "name",
       "status",
       "progress",
+      "clientProgress",
       "startDate",
       "deadline",
     ],
@@ -215,8 +216,12 @@ async function getProjectPhases(userId, companyId, projectUuid) {
       startDate: dateOnly(project.startDate),
       deadline: dateOnly(project.deadline),
 
-      // Preserve the existing project's authoritative progress value.
-      progress: Number(project.progress) || 0,
+      // The project's stored %: client-status % when client statuses exist
+      // (P8), otherwise the overall progress
+      progress:
+        project.clientProgress === null || project.clientProgress === undefined
+          ? Number(project.progress) || 0
+          : Number(project.clientProgress),
 
       // Task statistics are separate from the stored project percentage.
       taskCount: projectTaskSummary.taskCount,

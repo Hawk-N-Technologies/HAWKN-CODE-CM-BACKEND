@@ -1,4 +1,4 @@
-const { Op } = require("@sequelize/core");
+const { Op, sql } = require("@sequelize/core");
 
 const {
   Project,
@@ -152,7 +152,13 @@ function formatProject(project) {
     tier: project.tier,
     projectType: project.projectType,
     status: project.status,
-    progress: Number(project.progress),
+
+    // P8: the client sees the client-status % when the project has client
+    // statuses; otherwise the project's overall progress (as before)
+    progress:
+      project.clientProgress === null || project.clientProgress === undefined
+        ? Number(project.progress)
+        : Number(project.clientProgress),
 
     description: project.description,
 
@@ -255,6 +261,7 @@ async function getDashboardProjects(userId, companyId) {
         "projectType",
         "status",
         "progress",
+        "clientProgress",
         "description",
         "startDate",
         "deadline",
@@ -355,7 +362,11 @@ async function listProjects(
 
     const normalizedSearch = String(search || "").trim();
 
-    const sortField = SORT_FIELDS[sortBy] || "createdAt";
+    // Progress sorts by the same number the client sees (P8)
+    const sortField =
+      sortBy === "progress"
+        ? sql.literal('COALESCE("Project"."client_progress", "Project"."progress")')
+        : SORT_FIELDS[sortBy] || "createdAt";
 
     const direction =
       String(sortOrder).toLowerCase() === "asc" ? "ASC" : "DESC";

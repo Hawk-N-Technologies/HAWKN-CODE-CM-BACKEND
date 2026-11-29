@@ -1592,3 +1592,292 @@ describe("Project setup (P7)", () => {
     assert.equal(byCoordinator.body.data.projects[0].code, "COORD-1");
   });
 });
+
+// ---------------------------------------------------------------------------
+// P8 — Client & internal statuses, % completion, developer board
+// ---------------------------------------------------------------------------
+
+describe("Project statuses + developer board (P8)", () => {
+  const alphaUuid = async () =>
+    (await S.adminA.request("GET", "/admin/projects/options")).body.data.clients.find(
+      (item) => item.name === "Alpha Client",
+    ).uuid;
+  const leadAUuid = async () =>
+    (await S.adminA.request("GET", "/admin/projects/options")).body.data.projectLeads.find(
+      (item) => item.fullName === "Lead A",
+    ).uuid;
+
+  const findStatus = (block, name) => {
+    for (const item of block.items) {
+      if (item.name === name) return item;
+      const child = item.children.find((sub) => sub.name === name);
+      if (child) return child;
+    }
+    throw new Error(`status ${name} not found`);
+  };
+
+  const tick = (project, block, name, isDone, session = S.adminA) =>
+    session.request(
+      "PATCH",
+      `/admin/projects/${project.uuid}/statuses/${findStatus(block, name).uuid}`,
+      { isDone },
+    );
+
+  const STATUSES = {
+    internal: [
+      { name: "Design", children: [{ name: "Wireframes" }, { name: "Mockups" }] },
+      { name: "Development" },
+      { name: "Testing" },
+    ],
+    client: [{ name: "UAT" }, { name: "Handover" }],
+  };
+
+  it("options list the starting client + internal status names", async () => {
+    const { statusOptions } = (await S.adminA.request("GET", "/admin/projects/options")).body.data;
+    assert.ok(statusOptions.client.includes("UAT"));
+    assert.ok(statusOptions.internal.includes("Internal Testing"));
+  });
+
+  it("creates a project with both lists; % starts at 0 and manual progress is ignored", async () => {
+    const res = await S.adminA.request("POST", "/admin/projects", {
+      name: "Status Project",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      projectLeadUuid: await leadAUuid(),
+      progress: 40,
+      internalDeadline: "2099-01-31",
+      statuses: STATUSES,
+    });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const { statuses } = res.body.data;
+
+    assert.equal(statuses.internal.total, 4, "Wireframes, Mockups, Development, Testing");
+    assert.equal(statuses.internal.percent, 0);
+    assert.equal(statuses.internal.current, "Design · Wireframes");
+    assert.equal(statuses.client.total, 2);
+    assert.equal(res.body.data.progress, 0, "internal list decides progress");
+    assert.equal(res.body.data.clientProgress, 0);
+    D.statusProject = res.body.data;
+  });
+
+  it("ticking: sub-status, then main status (all its sub-statuses follow), then untick", async () => {
+    let block = D.statusProject.statuses.internal;
+
+    let res = await tick(D.statusProject, block, "Wireframes", true);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data.internal.percent, 25);
+    assert.equal(res.body.data.internal.current, "Design · Mockups");
+
+    res = await tick(D.statusProject, res.body.data.internal, "Design", true);
+    assert.equal(res.body.data.internal.percent, 50);
+    assert.equal(res.body.data.internal.current, "Development");
+    assert.ok(findStatus(res.body.data.internal, "Mockups").isDone);
+
+    res = await tick(D.statusProject, res.body.data.internal, "Mockups", false);
+    assert.equal(res.body.data.internal.percent, 25);
+    assert.equal(findStatus(res.body.data.internal, "Design").isDone, false, "main follows its subs");
+
+    const stored = await one(`SELECT progress, client_progress FROM projects WHERE uuid = :uuid`, {
+      uuid: D.statusProject.uuid,
+    });
+    assert.equal(Number(stored.progress), 25);
+    assert.equal(stored.client_progress, 0);
+
+    // Client list is separate: UAT done → client 50%, internal unchanged
+    res = await tick(D.statusProject, res.body.data.client, "UAT", true);
+    assert.equal(res.body.data.client.percent, 50);
+    assert.equal(res.body.data.internal.percent, 25);
+    D.statusProject = (await S.adminA.request("GET", `/admin/projects/${D.statusProject.uuid}`)).body.data;
+    assert.equal(D.statusProject.progress, 25);
+    assert.equal(D.statusProject.clientProgress, 50);
+  });
+
+  it("the client portal shows the client-status %, not the internal one", async () => {
+    const list = await S.clientA.request("GET", "/client/projects?limit=100");
+    assert.equal(list.status, 200);
+    const mine = list.body.data.projects.find((project) => project.uuid === D.statusProject.uuid);
+    assert.equal(mine.progress, 50);
+  });
+
+  it("editing keeps done states by id, renames/reorders, drops removed ones, and leaves unsent lists alone", async () => {
+    const internal = D.statusProject.statuses.internal.items;
+    const design = internal.find((item) => item.name === "Design");
+    const wireframes = design.children.find((child) => child.name === "Wireframes");
+
+    const res = await S.adminA.request("PUT", `/admin/projects/${D.statusProject.uuid}`, {
+      name: "Status Project",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      projectLeadUuid: await leadAUuid(),
+      internalDeadline: "2099-01-31",
+      statuses: {
+        // Testing dropped, Development renamed + moved first, Wireframes kept (done), new "QA Review"
+        internal: [
+          { uuid: internal.find((item) => item.name === "Development").uuid, name: "Build" },
+          { uuid: design.uuid, name: "Design", children: [{ uuid: wireframes.uuid, name: "Wireframes" }] },
+          { name: "QA Review" },
+        ],
+      },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const updated = res.body.data.statuses;
+
+    assert.deepEqual(updated.internal.items.map((item) => item.name), ["Build", "Design", "QA Review"]);
+    assert.equal(findStatus(updated.internal, "Wireframes").isDone, true, "done state kept");
+    assert.equal(findStatus(updated.internal, "Design").isDone, true, "only sub is done → main done");
+    assert.equal(updated.internal.total, 3);
+    assert.equal(updated.internal.percent, 33);
+    assert.equal(updated.internal.current, "Build");
+    assert.equal(res.body.data.progress, 33);
+    assert.equal(updated.client.percent, 50, "client list not sent → unchanged");
+
+    const options = (await S.adminA.request("GET", "/admin/projects/options")).body.data.statusOptions;
+    assert.ok(options.internal.includes("QA Review"), "new main status joins the pick list");
+    D.statusProject = res.body.data;
+  });
+
+  it("a Completed project shows 100%; a project without internal statuses keeps manual progress", async () => {
+    const base = {
+      name: "Status Project",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      projectLeadUuid: await leadAUuid(),
+      internalDeadline: "2099-01-31",
+    };
+    let res = await S.adminA.request("PUT", `/admin/projects/${D.statusProject.uuid}`, {
+      ...base,
+      status: "Completed",
+    });
+    assert.equal(res.body.data.progress, 100);
+
+    res = await S.adminA.request("PUT", `/admin/projects/${D.statusProject.uuid}`, {
+      ...base,
+      status: "In Development",
+    });
+    assert.equal(res.body.data.progress, 33, "back to the calculated %");
+
+    const manual = await S.adminA.request("POST", "/admin/projects", {
+      name: "Manual Progress",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      progress: 40,
+    });
+    assert.equal(manual.body.data.progress, 40);
+    assert.equal(manual.body.data.clientProgress, null);
+    assert.equal(manual.body.data.statuses.internal.total, 0);
+  });
+
+  it("statuses can arrive as a JSON string (multipart form) and are validated", async () => {
+    const asString = await S.adminA.request("POST", "/admin/projects", {
+      name: "String Statuses",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      statuses: JSON.stringify({ client: [{ name: "Kickoff" }] }),
+    });
+    assert.equal(asString.status, 201, JSON.stringify(asString.body));
+    assert.equal(asString.body.data.statuses.client.total, 1);
+
+    const duplicate = await S.adminA.request("POST", "/admin/projects", {
+      name: "Dup Statuses",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      statuses: { internal: [{ name: "Design" }, { name: " design " }] },
+    });
+    assert.equal(duplicate.status, 400);
+    assert.equal(duplicate.body.errors[0].field, "statuses");
+
+    const short = await S.adminA.request("POST", "/admin/projects", {
+      name: "Short Statuses",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      statuses: { internal: [{ name: "Dev", children: [{ name: "x" }] }] },
+    });
+    assert.equal(short.status, 400);
+  });
+
+  it("ticking is locked to admin/BDE of the same company and the right project", async () => {
+    const block = D.statusProject.statuses.internal;
+    const build = findStatus(block, "Build");
+
+    // Another company's admin
+    assert.equal(
+      (await S.adminB.request("PATCH", `/admin/projects/${D.statusProject.uuid}/statuses/${build.uuid}`, { isDone: true })).status,
+      404,
+    );
+    // Status of this project used with a different project
+    assert.equal(
+      (await S.adminA.request("PATCH", `/admin/projects/${D.projectA.uuid}/statuses/${build.uuid}`, { isDone: true })).status,
+      404,
+    );
+    // Malformed ids
+    assert.equal((await S.adminA.request("PATCH", `/admin/projects/nope/statuses/nope`, { isDone: true })).status, 404);
+    // Not admin / BDE
+    assert.equal(
+      (await S.leadA.request("PATCH", `/admin/projects/${D.statusProject.uuid}/statuses/${build.uuid}`, { isDone: true })).status,
+      403,
+    );
+    // isDone must be a real boolean
+    assert.equal(
+      (await S.adminA.request("PATCH", `/admin/projects/${D.statusProject.uuid}/statuses/${build.uuid}`, { isDone: "yes" })).status,
+      400,
+    );
+    // Nothing changed
+    const fresh = (await S.adminA.request("GET", `/admin/projects/${D.statusProject.uuid}`)).body.data;
+    assert.equal(findStatus(fresh.statuses.internal, "Build").isDone, false);
+  });
+
+  it("developer board: company projects with code, current step, %, team, deadline — nothing else", async () => {
+    const res = await S.teamDev.request("GET", "/developer/projects/board?search=Status%20Project");
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const card = res.body.data.projects.find((project) => project.uuid === D.statusProject.uuid);
+    assert.ok(card, "a developer who isn't on the project still sees it");
+
+    assert.equal(card.code, D.statusProject.code);
+    assert.equal(card.status, "Build");
+    assert.equal(card.progress, 33);
+    assert.equal(card.projectLead, "Lead A");
+    assert.equal(card.deadline, "2099-01-31");
+    assert.equal(card.isOverdue, false);
+    assert.deepEqual(Object.keys(card).sort(), [
+      "code", "deadline", "isOverdue", "members", "name", "progress", "projectLead", "status", "uuid",
+    ]);
+    assert.ok(!JSON.stringify(res.body).toLowerCase().includes("internal"), "no 'internal' wording");
+
+    // Team: lead + developers + testers from the operations plan (project A —
+    // completed by the delivery tests earlier, so look in "all")
+    const board = await S.teamDev.request("GET", `/developer/projects/board?scope=all&search=${D.projectA.code}`);
+    const cardA = board.body.data.projects.find((project) => project.uuid === D.projectA.uuid);
+    // (earlier team tests may have added more developers)
+    assert.deepEqual(cardA.members[0], { name: "Lead A", role: "Project Lead" });
+    assert.ok(cardA.members.some((m) => m.name === "Team Dev" && m.role === "Developer"));
+    assert.deepEqual(cardA.members.at(-1), { name: "Tester A", role: "Tester" });
+    assert.equal(new Set(cardA.members.map((m) => m.name)).size, cardA.members.length, "each person once");
+    assert.equal(cardA.status, "Completed", "no statuses → the project status");
+
+    // Other company's projects never appear; pagination is reported
+    const all = await S.teamDev.request("GET", "/developer/projects/board?scope=all&limit=50");
+    assert.ok(!all.body.data.projects.some((project) => project.uuid === D.projectB.uuid));
+    assert.equal(all.body.data.pagination.limit, 50);
+
+    // Only developers
+    assert.equal((await S.adminA.request("GET", "/developer/projects/board")).status, 403);
+    assert.equal((await S.testerA.request("GET", "/developer/projects/board")).status, 403);
+  });
+
+  it("developer board: 'ongoing' hides Completed / Cancelled, 'all' shows them", async () => {
+    const done = await S.adminA.request("POST", "/admin/projects", {
+      name: "Board Finished",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      status: "Completed",
+    });
+    assert.equal(done.status, 201);
+
+    const ongoing = await S.teamDev.request("GET", "/developer/projects/board?search=Board%20Finished");
+    assert.equal(ongoing.body.data.projects.length, 0);
+
+    const all = await S.teamDev.request("GET", "/developer/projects/board?search=Board%20Finished&scope=all");
+    assert.equal(all.body.data.projects.length, 1);
+    assert.equal(all.body.data.projects[0].progress, 100);
+  });
+});

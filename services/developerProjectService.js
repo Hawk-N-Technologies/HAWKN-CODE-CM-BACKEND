@@ -1,5 +1,14 @@
 const { Op } = require("@sequelize/core");
-const { Project, Client, Employee, User, ProjectPhase, ProjectTask } = require("../models/associations");
+const {
+  Project,
+  Client,
+  Employee,
+  User,
+  ProjectPhase,
+  ProjectTask,
+  ProjectOperation,
+} = require("../models/associations");
+const projectStatusService = require("./projectStatusService");
 const logger = require("../utils/logger");
 
 /**
@@ -150,7 +159,153 @@ async function getMySummary(userId, companyId) {
   }
 }
 
+// --------------------------------------------------
+// Developer → All Projects board (P8, READ-ONLY)
+//
+// Every developer sees the company's projects: name, code, who's involved,
+// lead, (internal) deadline, progress and the current status step.
+// No client details, documents or anything editable.
+// "status" = the current internal status step, or the project status when
+// no internal statuses are set up. The word "internal" is never sent.
+// --------------------------------------------------
+
+const BOARD_MAX_LIMIT = 50;
+
+async function listBoard(companyId, { search = "", page = 1, limit = 9, scope = "ongoing" } = {}) {
+  try {
+    const currentPage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const pageLimit = Math.min(BOARD_MAX_LIMIT, Math.max(1, Number.parseInt(limit, 10) || 9));
+    const term = String(search || "").trim().slice(0, 100);
+
+    const where = { companyId };
+
+    if (scope !== "all") {
+      where.status = { [Op.notIn]: CLOSED_STATUSES };
+    }
+
+    if (term) {
+      // Escape LIKE wildcards so "50%" searches for "50%"
+      const safe = term.replace(/[\\%_]/g, (char) => `\\${char}`);
+      where[Op.or] = [
+        { name: { [Op.iLike]: `%${safe}%` } },
+        { code: { [Op.iLike]: `%${safe}%` } },
+      ];
+    }
+
+    const result = await Project.findAndCountAll({
+      where,
+      attributes: ["id", "uuid", "name", "code", "status", "progress", "internalDeadline"],
+      include: [
+        {
+          model: Employee,
+          as: "projectLead",
+          required: false,
+          attributes: ["id"],
+          include: [{ model: User, as: "user", required: false, attributes: ["firstName", "lastName"] }],
+        },
+      ],
+      distinct: true,
+      col: "id",
+      limit: pageLimit,
+      offset: (currentPage - 1) * pageLimit,
+      order: [
+        ["name", "ASC"],
+        ["id", "ASC"],
+      ],
+    });
+
+    const projectIds = result.rows.map((project) => project.id);
+
+    // Team (developers + testers) from the project lead's operations plan
+    const plans = projectIds.length
+      ? await ProjectOperation.findAll({
+          where: { companyId, projectId: projectIds },
+          attributes: ["id", "projectId"],
+          include: [
+            {
+              model: Employee,
+              as: "developers",
+              required: false,
+              through: { attributes: [] },
+              attributes: ["id"],
+              include: [{ model: User, as: "user", required: false, attributes: ["firstName", "lastName"] }],
+            },
+            {
+              model: Employee,
+              as: "testers",
+              required: false,
+              through: { attributes: [] },
+              attributes: ["id"],
+              include: [{ model: User, as: "user", required: false, attributes: ["firstName", "lastName"] }],
+            },
+          ],
+        })
+      : [];
+
+    const planByProject = new Map(plans.map((plan) => [plan.projectId, plan]));
+    const statusesByProject = await projectStatusService.getStatusesForProjects(projectIds);
+    const today = todayIst();
+
+    const projects = result.rows.map((project) => {
+      const leadName = fullName(project.projectLead?.user) || null;
+      const plan = planByProject.get(project.id);
+
+      // Lead first, then developers, then testers — each person once
+      const members = [];
+      const seen = new Set();
+      const add = (employee, role) => {
+        const name = fullName(employee?.user);
+        if (!employee || !name || seen.has(employee.id)) return;
+        seen.add(employee.id);
+        members.push({ name, role });
+      };
+
+      add(project.projectLead, "Project Lead");
+      (plan?.developers || []).forEach((employee) => add(employee, "Developer"));
+      (plan?.testers || []).forEach((employee) => add(employee, "Tester"));
+
+      const internal = statusesByProject.get(project.id)?.internal;
+      const deadline = dateOnly(project.internalDeadline);
+      const isOpen = !CLOSED_STATUSES.includes(project.status);
+
+      return {
+        uuid: project.uuid,
+        name: project.name,
+        code: project.code,
+        status: internal?.total ? internal.current : project.status,
+        progress: Number(project.progress) || 0,
+        projectLead: leadName,
+        members,
+        deadline,
+        isOverdue: Boolean(isOpen && deadline && deadline < today),
+      };
+    });
+
+    const totalPages = Math.ceil(result.count / pageLimit);
+
+    return {
+      projects,
+      pagination: {
+        page: currentPage,
+        limit: pageLimit,
+        total: result.count,
+        totalPages,
+        hasNextPage: currentPage < totalPages,
+        hasPreviousPage: currentPage > 1,
+      },
+    };
+  } catch (error) {
+    logger.error("Failed to load developer projects board", {
+      companyId,
+      error: error.message,
+      stack: error.stack,
+    });
+    throw error;
+  }
+}
+
 module.exports = {
   listMyProjects,
   getMySummary,
+  listBoard,
 };

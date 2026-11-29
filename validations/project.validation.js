@@ -29,6 +29,110 @@ const PROJECT_TYPES = [
   "Other",
 ];
 
+// --------------------------------------------------
+// P8 — client / internal status lists
+// Sent as a JSON object (API) or a JSON string (multipart form with a BRD).
+// { client?: [{ uuid?, name, children?: [{ uuid?, name }] }], internal?: [...] }
+// A missing kind = leave that list unchanged.
+// --------------------------------------------------
+
+const MAX_MAIN_STATUSES = 30;
+const MAX_SUB_STATUSES = 20;
+
+const statusNameSchema = Joi.string().trim().min(2).max(100).required().messages({
+  "any.required": "Every status needs a name",
+  "string.empty": "Every status needs a name",
+  "string.min": "Status names need at least 2 characters",
+  "string.max": "Status names can be at most 100 characters",
+});
+
+const statusUuidSchema = Joi.string().guid().allow(null, "").messages({
+  "string.guid": "A status reference is invalid. Reload the page and try again.",
+});
+
+const subStatusSchema = Joi.object({
+  uuid: statusUuidSchema,
+  name: statusNameSchema,
+});
+
+const mainStatusSchema = Joi.object({
+  uuid: statusUuidSchema,
+  name: statusNameSchema,
+  children: Joi.array().items(subStatusSchema).max(MAX_SUB_STATUSES).default([]).messages({
+    "array.max": `A status can have at most ${MAX_SUB_STATUSES} sub-statuses`,
+  }),
+});
+
+const statusListSchema = Joi.array()
+  .items(mainStatusSchema)
+  .max(MAX_MAIN_STATUSES)
+  .messages({
+    "array.max": `At most ${MAX_MAIN_STATUSES} statuses per list`,
+  });
+
+const statusesObjectSchema = Joi.object({
+  client: statusListSchema,
+  internal: statusListSchema,
+}).prefs({ errors: { wrap: { label: false } } });
+
+// First name repeated (any case, extra spaces ignored) in a list, or null
+function findDuplicateName(items) {
+  const seen = new Set();
+  for (const item of items) {
+    const key = item.name.trim().replace(/\s+/g, " ").toLowerCase();
+    if (seen.has(key)) return item.name.trim();
+    seen.add(key);
+  }
+  return null;
+}
+
+function parseStatuses(value, helpers) {
+  let data = value;
+
+  if (typeof data === "string") {
+    if (!data.trim()) return undefined; // empty = no change
+    try {
+      data = JSON.parse(data);
+    } catch {
+      return helpers.message({ custom: "Statuses could not be read. Please try again." });
+    }
+  }
+
+  const { error, value: clean } = statusesObjectSchema.validate(data, {
+    abortEarly: true,
+    stripUnknown: true,
+  });
+
+  if (error) {
+    return helpers.message({ custom: error.details[0].message });
+  }
+
+  for (const kind of ["client", "internal"]) {
+    const list = clean[kind];
+    if (!list) continue;
+
+    const label = kind === "client" ? "Client" : "Internal";
+
+    const mainDuplicate = findDuplicateName(list);
+    if (mainDuplicate) {
+      return helpers.message({
+        custom: `${label} statuses: "${mainDuplicate}" is listed twice`,
+      });
+    }
+
+    for (const item of list) {
+      const subDuplicate = findDuplicateName(item.children || []);
+      if (subDuplicate) {
+        return helpers.message({
+          custom: `${label} statuses: "${subDuplicate}" is listed twice under "${item.name.trim()}"`,
+        });
+      }
+    }
+  }
+
+  return clean;
+}
+
 // Project code: letters, numbers, "-" or "_", stored in capitals (e.g. PRJ-0007)
 const PROJECT_CODE_REGEX = /^[A-Za-z0-9][A-Za-z0-9_-]{1,29}$/;
 
@@ -182,6 +286,9 @@ const projectSchema = Joi.object({
     .messages({
       "string.uri": "Enter a valid server URL",
     }),
+
+  // P8: client / internal status lists (optional)
+  statuses: Joi.any().custom(parseStatuses),
 })
   .required()
   .messages({
@@ -194,6 +301,16 @@ const projectSchema = Joi.object({
       },
     },
   });
+
+// Tick / untick one status: PATCH /api/admin/projects/:uuid/statuses/:statusUuid
+const statusDoneSchema = Joi.object({
+  isDone: Joi.boolean().strict().required().messages({
+    "any.required": "isDone is required",
+    "boolean.base": "isDone must be true or false",
+  }),
+})
+  .required()
+  .prefs({ errors: { wrap: { label: false } } });
 
 // Add a new project type from the form: POST /api/admin/projects/types
 const projectTypeSchema = Joi.object({
@@ -221,5 +338,6 @@ module.exports = {
   PROJECT_TYPES,
   projectSchema,
   projectTypeSchema,
+  statusDoneSchema,
   listProjectsQuerySchema,
 };
