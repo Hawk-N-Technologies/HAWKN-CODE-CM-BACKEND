@@ -19,6 +19,11 @@ const helpers = require("./helpers");
 process.env.DATABASE_URL = helpers.testDatabaseUrl();
 
 // Throwaway phone/laptop alert keys for the test server
+// P9: credentials are encrypted with this key (test-only value)
+if (!process.env.CREDENTIAL_KEY) {
+  process.env.CREDENTIAL_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+}
+
 if (!process.env.VAPID_PUBLIC_KEY) {
   const vapid = require("web-push").generateVAPIDKeys();
   process.env.VAPID_PUBLIC_KEY = vapid.publicKey;
@@ -1879,5 +1884,317 @@ describe("Project statuses + developer board (P8)", () => {
     const all = await S.teamDev.request("GET", "/developer/projects/board?search=Board%20Finished&scope=all");
     assert.equal(all.body.data.projects.length, 1);
     assert.equal(all.body.data.projects[0].progress, 100);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P9 — Repositories, documents, credentials vault, lead ticks internal statuses
+// ---------------------------------------------------------------------------
+
+describe("Project resources + lead status ticking (P9)", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const DOC_DIR = path.join(__dirname, "..", "uploads", "project-documents");
+
+  const alphaUuid = async () =>
+    (await S.adminA.request("GET", "/admin/projects/options")).body.data.clients.find(
+      (item) => item.name === "Alpha Client",
+    ).uuid;
+
+  // multipart upload with the session's login cookie
+  async function upload(session, projectUuid, files, names) {
+    const form = new FormData();
+    for (const file of files) {
+      form.append("files", new Blob([file.content], { type: file.type }), file.name);
+    }
+    if (names) form.append("names", JSON.stringify(names));
+    const res = await fetch(`${helpers.BASE}/admin/projects/${projectUuid}/documents`, {
+      method: "POST",
+      headers: session.cookie ? { Cookie: session.cookie } : {},
+      body: form,
+    });
+    return { status: res.status, body: await res.json() };
+  }
+
+  async function download(session, url) {
+    const res = await fetch(`${helpers.BASE}${url}`, {
+      headers: session.cookie ? { Cookie: session.cookie } : {},
+    });
+    return { status: res.status, headers: res.headers, text: await res.text() };
+  }
+
+  it("repositories: named GitHub links are saved, replaced, validated, and kept in the old text field", async () => {
+    const created = await S.adminA.request("POST", "/admin/projects", {
+      name: "Resource Project",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      repositories: [
+        { name: "Portal web", url: "https://github.com/hawkn/portal-web" },
+        { name: "Portal API", url: "https://github.com/hawkn/portal-api" },
+      ],
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.deepEqual(
+      created.body.data.repositories.map((repo) => repo.name),
+      ["Portal web", "Portal API"],
+    );
+    assert.equal(
+      created.body.data.githubRepos,
+      "https://github.com/hawkn/portal-web\nhttps://github.com/hawkn/portal-api",
+    );
+    D.resourceProject = created.body.data;
+
+    const replaced = await S.adminA.request("PUT", `/admin/projects/${D.resourceProject.uuid}`, {
+      name: "Resource Project",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      repositories: JSON.stringify([{ name: "Mono repo", url: "https://github.com/hawkn/mono" }]),
+    });
+    assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
+    assert.deepEqual(replaced.body.data.repositories.map((repo) => repo.url), ["https://github.com/hawkn/mono"]);
+    assert.equal(replaced.body.data.githubRepos, "https://github.com/hawkn/mono");
+
+    const bad = await S.adminA.request("PUT", `/admin/projects/${D.resourceProject.uuid}`, {
+      name: "Resource Project",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      repositories: [{ name: "Elsewhere", url: "https://gitlab.com/x/y" }],
+    });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.errors[0].field, "repositories");
+
+    // The old one-link-per-line text still works (becomes named repositories)
+    const legacy = await S.adminA.request("PUT", `/admin/projects/${D.resourceProject.uuid}`, {
+      name: "Resource Project",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+      githubRepos: "https://github.com/hawkn/legacy-one",
+    });
+    assert.deepEqual(legacy.body.data.repositories.map((repo) => repo.name), ["legacy-one"]);
+  });
+
+  it("documents: upload (with names), list, download as attachment, delete removes the file", async () => {
+    const uuid = D.resourceProject.uuid;
+
+    const res = await upload(
+      S.bdeA ?? S.adminA,
+      uuid,
+      [
+        { name: "Scope v2.pdf", type: "application/pdf", content: "%PDF-1.4 scope" },
+        { name: "notes.txt", type: "text/plain", content: "hello notes" },
+      ],
+      ["Signed scope", ""],
+    );
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const names = res.body.data.map((doc) => doc.name).sort();
+    assert.deepEqual(names, ["Signed scope", "notes"], "empty name → file name without extension");
+
+    const list = await S.adminA.request("GET", `/admin/projects/${uuid}/documents`);
+    const notes = list.body.data.find((doc) => doc.name === "notes");
+    assert.equal(notes.fileName, "notes.txt");
+    assert.equal(notes.sizeBytes, 11);
+    assert.equal(notes.uploadedBy !== null, true);
+
+    const file = await download(S.adminA, `/admin/projects/${uuid}/documents/${notes.uuid}/download`);
+    assert.equal(file.status, 200);
+    assert.equal(file.text, "hello notes");
+    assert.match(file.headers.get("content-disposition"), /attachment; filename="notes\.txt"/);
+    assert.equal(file.headers.get("x-content-type-options"), "nosniff");
+
+    const stored = await one(`SELECT storage_key FROM project_documents WHERE uuid = :uuid`, { uuid: notes.uuid });
+    assert.ok(fs.existsSync(path.join(DOC_DIR, stored.storage_key)));
+    assert.notEqual(stored.storage_key, "notes.txt", "stored under a random name");
+
+    const removed = await S.adminA.request("DELETE", `/admin/projects/${uuid}/documents/${notes.uuid}`);
+    assert.equal(removed.status, 200);
+    assert.equal(removed.body.data.length, 1);
+    assert.ok(!fs.existsSync(path.join(DOC_DIR, stored.storage_key)), "file deleted from disk");
+  });
+
+  it("documents: blocked types, too many files, other company, other roles", async () => {
+    const uuid = D.resourceProject.uuid;
+
+    const html = await upload(S.adminA, uuid, [{ name: "page.html", type: "text/html", content: "<script>" }]);
+    assert.equal(html.status, 400);
+    assert.match(html.body.message, /isn't allowed/);
+
+    const many = await upload(
+      S.adminA,
+      uuid,
+      Array.from({ length: 11 }, (_, i) => ({ name: `f${i}.txt`, type: "text/plain", content: "x" })),
+    );
+    assert.equal(many.status, 400);
+    assert.match(many.body.message, /at most 10 files/);
+
+    const none = await upload(S.adminA, uuid, []);
+    assert.equal(none.status, 400);
+
+    const otherCompany = await upload(S.adminB, uuid, [{ name: "a.txt", type: "text/plain", content: "x" }]);
+    assert.equal(otherCompany.status, 404);
+    assert.equal((await S.adminB.request("GET", `/admin/projects/${uuid}/documents`)).status, 404);
+
+    assert.equal((await S.leadA.request("GET", `/admin/projects/${uuid}/documents`)).status, 403);
+    assert.equal((await S.clientA.request("GET", `/admin/projects/${uuid}/documents`)).status, 403);
+
+    // Nothing extra was saved by the failed uploads
+    const list = await S.adminA.request("GET", `/admin/projects/${uuid}/documents`);
+    assert.equal(list.body.data.length, 1);
+  });
+
+  it("credentials: saved encrypted; list never contains secrets; validation", async () => {
+    const uuid = D.resourceProject.uuid;
+
+    const empty = await S.adminA.request("POST", `/admin/projects/${uuid}/credentials`, {
+      type: "Database",
+      label: "Prod DB",
+    });
+    assert.equal(empty.status, 400);
+
+    const added = await S.adminA.request("POST", `/admin/projects/${uuid}/credentials`, {
+      type: "Database",
+      label: "Prod DB",
+      host: "db.internal:5432",
+      username: "hawkn_app",
+      password: "S3cret pass!",
+      notes: "Read-write user",
+    });
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    assert.equal(added.body.data.enabled, true);
+    const options = (await S.adminA.request("GET", "/admin/projects/options")).body.data;
+    assert.equal(options.credentialsEnabled, true);
+    const cred = added.body.data.credentials.find((item) => item.label === "Prod DB");
+    assert.deepEqual(Object.keys(cred).sort(), ["addedAt", "addedBy", "label", "type", "uuid"]);
+    assert.ok(added.body.data.types.includes("Server"));
+    assert.ok(!JSON.stringify(added.body).includes("S3cret"), "no secret in the list");
+
+    const row = await one(`SELECT secret_data FROM project_credentials WHERE uuid = :uuid`, { uuid: cred.uuid });
+    assert.ok(row.secret_data.startsWith("v1:"));
+    for (const plain of ["S3cret", "hawkn_app", "db.internal", "Read-write"]) {
+      assert.ok(!row.secret_data.includes(plain), `"${plain}" must not be stored in plain text`);
+    }
+    D.credential = cred;
+  });
+
+  it("credentials: only admin can view, only with the right password; every attempt is logged", async () => {
+    const uuid = D.resourceProject.uuid;
+    const url = `/admin/projects/${uuid}/credentials/${D.credential.uuid}/reveal`;
+
+    const hash = await bcrypt.hash(PASSWORD, 10);
+    await createUser(D.companyA, "bde", "Bde", "Vault", "bde.vault@test.com", hash);
+    const bde = await helpers.Session.login("bde.vault@test.com", PASSWORD);
+
+    // BDE can list + add, but never view
+    assert.equal((await bde.request("GET", `/admin/projects/${uuid}/credentials`)).status, 200);
+    assert.equal((await bde.request("POST", url, { password: PASSWORD })).status, 403);
+
+    const wrong = await S.adminA.request("POST", url, { password: "not-my-password" });
+    assert.equal(wrong.status, 403);
+    assert.equal(wrong.body.errors[0].field, "password");
+    assert.ok(!JSON.stringify(wrong.body).includes("S3cret"));
+
+    // Admin A is the seeded admin (password Admin@123)
+    const ok = await S.adminA.request("POST", url, { password: "Admin@123" });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.deepEqual(ok.body.data, {
+      uuid: D.credential.uuid,
+      type: "Database",
+      label: "Prod DB",
+      host: "db.internal:5432",
+      username: "hawkn_app",
+      password: "S3cret pass!",
+      notes: "Read-write user",
+    });
+    assert.equal(ok.headers.get("cache-control"), "no-store");
+
+    // Other company's admin can't even find it
+    assert.equal((await S.adminB.request("POST", url, { password: PASSWORD })).status, 404);
+
+    const log = await S.adminA.request("GET", `/admin/projects/${uuid}/credentials/log`);
+    assert.equal(log.status, 200);
+    const actions = log.body.data.map((entry) => entry.action);
+    assert.deepEqual(actions.slice(0, 3), ["viewed", "view_denied", "added"], "newest first");
+    assert.equal(log.body.data[0].credential, "Prod DB");
+    assert.ok(log.body.data[0].user.length > 0);
+
+    assert.equal((await bde.request("GET", `/admin/projects/${uuid}/credentials/log`)).status, 403);
+  });
+
+  it("credentials: delete is admin-only and the log keeps the name", async () => {
+    const uuid = D.resourceProject.uuid;
+    const url = `/admin/projects/${uuid}/credentials/${D.credential.uuid}`;
+
+    const bde = await helpers.Session.login("bde.vault@test.com", PASSWORD);
+    assert.equal((await bde.request("DELETE", url)).status, 403);
+
+    const removed = await S.adminA.request("DELETE", url);
+    assert.equal(removed.status, 200);
+    assert.equal(removed.body.data.credentials.length, 0);
+
+    const log = await S.adminA.request("GET", `/admin/projects/${uuid}/credentials/log`);
+    assert.equal(log.body.data[0].action, "deleted");
+    assert.equal(log.body.data[0].credential, "Prod DB");
+    assert.equal(log.body.data.length, 4, "added, view_denied, viewed, deleted");
+
+    assert.equal((await S.adminA.request("DELETE", url)).status, 404);
+  });
+
+  it("deleting a project removes its uploaded files", async () => {
+    const created = await S.adminA.request("POST", "/admin/projects", {
+      name: "Throwaway Docs",
+      clientUuid: await alphaUuid(),
+      projectType: "Website",
+    });
+    const up = await upload(S.adminA, created.body.data.uuid, [
+      { name: "a.txt", type: "text/plain", content: "bye" },
+    ]);
+    assert.equal(up.status, 201);
+    const stored = await one(`SELECT storage_key FROM project_documents WHERE uuid = :uuid`, {
+      uuid: up.body.data[0].uuid,
+    });
+    assert.ok(fs.existsSync(path.join(DOC_DIR, stored.storage_key)));
+
+    assert.equal((await S.adminA.request("DELETE", `/admin/projects/${created.body.data.uuid}`)).status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(!fs.existsSync(path.join(DOC_DIR, stored.storage_key)));
+  });
+
+  it("add-on: the project lead ticks INTERNAL statuses of their own project only", async () => {
+    // D.statusProject (P8 tests) is led by Lead A
+    const listed = await S.leadA.request("GET", `/project-lead/statuses/${D.statusProject.uuid}`);
+    assert.equal(listed.status, 200, JSON.stringify(listed.body));
+    assert.deepEqual(Object.keys(listed.body.data), ["internal"], "client list isn't shown to leads");
+
+    const build = listed.body.data.internal.items.find((item) => item.name === "Build");
+    const before = listed.body.data.internal.percent;
+
+    const ticked = await S.leadA.request("PATCH", `/project-lead/statuses/${D.statusProject.uuid}/${build.uuid}`, {
+      isDone: true,
+    });
+    assert.equal(ticked.status, 200, JSON.stringify(ticked.body));
+    assert.ok(ticked.body.data.internal.percent > before);
+
+    const stored = await one(`SELECT progress FROM projects WHERE uuid = :uuid`, { uuid: D.statusProject.uuid });
+    assert.equal(Number(stored.progress), ticked.body.data.internal.percent, "project progress follows");
+
+    // A client status can't be ticked by the lead
+    const full = (await S.adminA.request("GET", `/admin/projects/${D.statusProject.uuid}`)).body.data;
+    const handover = full.statuses.client.items.find((item) => item.name === "Handover");
+    assert.equal(
+      (await S.leadA.request("PATCH", `/project-lead/statuses/${D.statusProject.uuid}/${handover.uuid}`, { isDone: true })).status,
+      404,
+    );
+
+    // Another developer (not the lead) can't
+    assert.equal((await S.teamDev.request("GET", `/project-lead/statuses/${D.statusProject.uuid}`)).status, 403);
+    assert.equal(
+      (await S.teamDev.request("PATCH", `/project-lead/statuses/${D.statusProject.uuid}/${build.uuid}`, { isDone: false })).status,
+      403,
+    );
+    // Malformed / other company project
+    assert.equal((await S.leadA.request("GET", `/project-lead/statuses/not-a-uuid`)).status, 400);
+    assert.equal((await S.leadA.request("GET", `/project-lead/statuses/${D.projectB.uuid}`)).status, 404);
+
+    // Put it back
+    await S.leadA.request("PATCH", `/project-lead/statuses/${D.statusProject.uuid}/${build.uuid}`, { isDone: false });
   });
 });

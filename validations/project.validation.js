@@ -153,6 +153,68 @@ const optionalDate = (label) =>
 // https://github.com/username/repository
 const GITHUB_URL_REGEX = /^https:\/\/github\.com\/[^/\s]+(?:\/[^/\s]+)?\/?$/;
 
+// --------------------------------------------------
+// P9 — GitHub repositories with a name: [{ name, url }]
+// Sent as an array (API) or a JSON string (multipart form). Replaces the
+// whole list; missing = unchanged.
+// --------------------------------------------------
+
+const MAX_REPOSITORIES = 10;
+
+const repositoryItemSchema = Joi.object({
+  uuid: Joi.string().guid().allow(null, ""),
+  name: Joi.string().trim().min(2).max(100).required().messages({
+    "any.required": "Every repository needs a name",
+    "string.empty": "Every repository needs a name",
+    "string.min": "Repository names need at least 2 characters",
+    "string.max": "Repository names can be at most 100 characters",
+  }),
+  url: Joi.string().trim().max(500).pattern(GITHUB_URL_REGEX).required().messages({
+    "any.required": "Every repository needs a GitHub link",
+    "string.empty": "Every repository needs a GitHub link",
+    "string.max": "GitHub links can be at most 500 characters",
+    "string.pattern.base":
+      "Enter a GitHub link like https://github.com/company/project",
+  }),
+});
+
+const repositoryListSchema = Joi.array()
+  .items(repositoryItemSchema)
+  .max(MAX_REPOSITORIES)
+  .messages({ "array.max": `At most ${MAX_REPOSITORIES} repositories` })
+  .prefs({ errors: { wrap: { label: false } } });
+
+function parseRepositories(value, helpers) {
+  let data = value;
+
+  if (typeof data === "string") {
+    if (!data.trim()) return undefined; // empty = no change
+    try {
+      data = JSON.parse(data);
+    } catch {
+      return helpers.message({ custom: "Repositories could not be read. Please try again." });
+    }
+  }
+
+  const { error, value: clean } = repositoryListSchema.validate(data, {
+    abortEarly: true,
+    stripUnknown: true,
+  });
+
+  if (error) return helpers.message({ custom: error.details[0].message });
+
+  const seen = new Set();
+  for (const item of clean) {
+    const key = item.url.replace(/\/+$/, "").toLowerCase();
+    if (seen.has(key)) {
+      return helpers.message({ custom: `"${item.url}" is listed twice` });
+    }
+    seen.add(key);
+  }
+
+  return clean;
+}
+
 // GitHub links: maximum 4, one URL per line.
 const githubReposSchema = Joi.string()
   .trim()
@@ -289,6 +351,9 @@ const projectSchema = Joi.object({
 
   // P8: client / internal status lists (optional)
   statuses: Joi.any().custom(parseStatuses),
+
+  // P9: named GitHub repositories (optional; replaces githubRepos text)
+  repositories: Joi.any().custom(parseRepositories),
 })
   .required()
   .messages({
@@ -307,6 +372,58 @@ const statusDoneSchema = Joi.object({
   isDone: Joi.boolean().strict().required().messages({
     "any.required": "isDone is required",
     "boolean.base": "isDone must be true or false",
+  }),
+})
+  .required()
+  .prefs({ errors: { wrap: { label: false } } });
+
+// --------------------------------------------------
+// P9 — credentials
+// --------------------------------------------------
+
+const credentialSchema = Joi.object({
+  type: Joi.string().trim().min(2).max(50).required().messages({
+    "any.required": "Choose or type a credential type",
+    "string.empty": "Choose or type a credential type",
+    "string.min": "Type needs at least 2 characters",
+    "string.max": "Type can be at most 50 characters",
+  }),
+  label: Joi.string().trim().min(2).max(150).required().messages({
+    "any.required": "Give this credential a name",
+    "string.empty": "Give this credential a name",
+    "string.min": "Name needs at least 2 characters",
+    "string.max": "Name can be at most 150 characters",
+  }),
+  host: Joi.string().trim().max(500).allow("", null).messages({
+    "string.max": "Host / URL can be at most 500 characters",
+  }),
+  username: Joi.string().trim().max(255).allow("", null).messages({
+    "string.max": "Username can be at most 255 characters",
+  }),
+  // Not trimmed: spaces can be part of a password
+  password: Joi.string().max(1000).allow("", null).messages({
+    "string.max": "Password / secret can be at most 1000 characters",
+  }),
+  notes: Joi.string().trim().max(2000).allow("", null).messages({
+    "string.max": "Notes can be at most 2000 characters",
+  }),
+})
+  .custom((value, helpers) => {
+    const hasSecret = ["host", "username", "password", "notes"].some(
+      (key) => typeof value[key] === "string" && value[key].trim() !== "",
+    );
+    return hasSecret
+      ? value
+      : helpers.message({ custom: "Fill in at least one of host, username, password or notes" });
+  })
+  .required()
+  .prefs({ errors: { wrap: { label: false } } });
+
+// Viewing a credential: the admin's own password again
+const revealCredentialSchema = Joi.object({
+  password: Joi.string().min(1).max(200).required().messages({
+    "any.required": "Enter your password",
+    "string.empty": "Enter your password",
   }),
 })
   .required()
@@ -339,5 +456,7 @@ module.exports = {
   projectSchema,
   projectTypeSchema,
   statusDoneSchema,
+  credentialSchema,
+  revealCredentialSchema,
   listProjectsQuerySchema,
 };

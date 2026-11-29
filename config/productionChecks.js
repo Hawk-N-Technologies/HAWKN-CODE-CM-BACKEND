@@ -9,6 +9,8 @@
  * Nothing here runs in development or tests.
  */
 
+const { keyState } = require("../utils/credentialCrypto");
+
 const EXAMPLE_JWT_SECRETS = new Set([
   "your-very-long-random-secret-key",
   "your-staging-secret-key",
@@ -43,6 +45,16 @@ function checkProductionConfig(env = process.env) {
 
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) {
     warnings.push("VAPID keys are not set, so phone / laptop alerts are turned off.");
+  }
+
+  // P9: project credentials are encrypted with this key
+  const credentialKey = keyState(env.CREDENTIAL_KEY);
+  if (credentialKey === "invalid") {
+    errors.push(
+      "CREDENTIAL_KEY is not valid. Use 64 hex characters: node -e \"console.log(require('crypto').randomBytes(32).toString('hex'))\"",
+    );
+  } else if (credentialKey === "missing") {
+    warnings.push("CREDENTIAL_KEY is not set, so project credentials can't be added or viewed.");
   }
 
   return { errors, warnings };

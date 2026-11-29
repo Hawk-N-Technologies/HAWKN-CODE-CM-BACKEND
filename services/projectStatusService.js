@@ -377,8 +377,18 @@ async function saveStatuses(project, statuses, userId, transaction) {
  * Main status with sub-statuses → all its sub-statuses follow.
  * Sub-status → its main status is done when all of them are.
  * Returns the project's fresh { client, internal } summaries.
+ *
+ * onlyKind (P9): "internal" → a client status answers "not found"
+ * (used for project leads, who may tick internal statuses only).
  */
-async function setStatusDone(projectUuid, statusUuid, isDone, companyId, userId) {
+async function setStatusDone(
+  projectUuid,
+  statusUuid,
+  isDone,
+  companyId,
+  userId,
+  { onlyKind = null } = {},
+) {
   if (!companyId) throw createError("Company ID is required", 400);
 
   // A malformed id can't match anything (and would be a database error)
@@ -397,7 +407,11 @@ async function setStatusDone(projectUuid, statusUuid, isDone, companyId, userId)
     if (!project) throw createError("Project not found", 404);
 
     const status = await ProjectStatus.findOne({
-      where: { uuid: statusUuid, projectId: project.id },
+      where: {
+        uuid: statusUuid,
+        projectId: project.id,
+        ...(onlyKind ? { kind: onlyKind } : {}),
+      },
       transaction,
     });
 

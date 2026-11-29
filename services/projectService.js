@@ -5,6 +5,9 @@ const ProjectType = require("../models/ProjectType");
 const Company = require("../models/Company");
 const { PROJECT_TYPES } = require("../validations/project.validation");
 const projectStatusService = require("./projectStatusService");
+const projectRepositoryService = require("./projectRepositoryService");
+const projectDocumentService = require("./projectDocumentService");
+const { keyState } = require("../utils/credentialCrypto");
 const Client = require("../models/Client");
 const Employee = require("../models/Employee");
 const User = require("../models/User");
@@ -260,6 +263,25 @@ async function nextProjectCode(companyId, transaction) {
   }, 0);
 
   return `PRJ-${String(highest + 1).padStart(4, "0")}`;
+}
+
+// --------------------------------------------------
+// Repositories (P9)
+//   repositories sent → that list is saved
+//   only the old githubRepos text sent → converted into named repositories
+//   neither sent → unchanged
+// --------------------------------------------------
+
+async function saveRepositoriesFrom(project, data, transaction) {
+  if (Array.isArray(data.repositories)) {
+    await projectRepositoryService.saveRepositories(project, data.repositories, transaction);
+  } else if (data.githubRepos !== undefined) {
+    await projectRepositoryService.saveRepositories(
+      project,
+      projectRepositoryService.fromLegacyText(data.githubRepos),
+      transaction,
+    );
+  }
 }
 
 // --------------------------------------------------
@@ -819,6 +841,9 @@ async function getOptions(companyId) {
     return {
       statusOptions,
 
+      // P9: is the credentials vault switched on (CREDENTIAL_KEY set)?
+      credentialsEnabled: keyState() === "ok",
+
       projectTypes: projectTypes.map((type) => ({
         uuid: type.uuid,
         name: type.name,
@@ -1080,6 +1105,9 @@ async function getProject(uuid, companyId) {
 
       // P8: { client, internal } → { items, total, done, percent, current }
       statuses: await projectStatusService.getProjectStatuses(project.id),
+
+      // P9: named GitHub repositories [{ uuid, name, url }]
+      repositories: await projectRepositoryService.listRepositories(project.id),
     };
   } catch (error) {
     logger.error("Failed to fetch project", {
@@ -1132,6 +1160,9 @@ async function createProject(companyId, data, userId, file) {
 
     // P8: client / internal statuses (optional) → also sets the progress %
     await projectStatusService.saveStatuses(project, data.statuses, userId, transaction);
+
+    // P9: named repositories (or the old one-link-per-line text)
+    await saveRepositoriesFrom(project, data, transaction);
 
     let brd = null;
     let brdVersion = null;
@@ -1269,6 +1300,9 @@ async function updateProject(projectUuid, companyId, data, userId, file) {
     // P8: statuses sent → replace those lists; always re-sync progress, so a
     // project with internal statuses keeps its calculated %
     await projectStatusService.saveStatuses(project, data.statuses, userId, transaction);
+
+    // P9: named repositories (or the old one-link-per-line text)
+    await saveRepositoriesFrom(project, data, transaction);
 
     let brd = null;
     let brdVersion = null;
@@ -1437,7 +1471,12 @@ async function deleteProject(uuid, companyId) {
       );
     }
 
+    // P9: uploaded documents go with the project (rows cascade; files here)
+    const documentFiles = await projectDocumentService.storageKeysForProject(project.id);
+
     await project.destroy();
+
+    documentFiles.forEach((storageKey) => projectDocumentService.removeFile(storageKey));
 
     logger.info("Project deleted", {
       companyId,

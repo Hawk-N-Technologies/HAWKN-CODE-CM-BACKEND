@@ -10,8 +10,12 @@ const {
   projectSchema,
   projectTypeSchema,
   statusDoneSchema,
+  credentialSchema,
+  revealCredentialSchema,
   listProjectsQuerySchema,
 } = require("../validations/project.validation");
+const projectResourceController = require("../controllers/projectResourceController");
+const { uploadProjectDocuments } = require("../middleware/projectDocumentUpload");
 
 const router = express.Router();
 
@@ -68,6 +72,63 @@ router.patch(
   authenticate(["admin", "bde"]),
   validate(statusDoneSchema),
   projectController.setStatusDone,
+);
+
+// --------------------------------------------------
+// P9: documents (admin + BDE)
+// --------------------------------------------------
+router.get(
+  "/:uuid/documents",
+  authenticate(["admin", "bde"]),
+  projectResourceController.listDocuments,
+);
+router.post(
+  "/:uuid/documents",
+  authenticate(["admin", "bde"]),
+  uploadProjectDocuments,
+  projectResourceController.uploadDocuments,
+);
+router.get(
+  "/:uuid/documents/:documentUuid/download",
+  authenticate(["admin", "bde"]),
+  projectResourceController.downloadDocument,
+);
+router.delete(
+  "/:uuid/documents/:documentUuid",
+  authenticate(["admin", "bde"]),
+  projectResourceController.deleteDocument,
+);
+
+// --------------------------------------------------
+// P9: credentials — admin + BDE can list (no secrets) and add;
+// ONLY admin can view (with their password again), delete, or see the log
+// --------------------------------------------------
+router.get(
+  "/:uuid/credentials",
+  authenticate(["admin", "bde"]),
+  projectResourceController.listCredentials,
+);
+router.post(
+  "/:uuid/credentials",
+  authenticate(["admin", "bde"]),
+  validate(credentialSchema),
+  projectResourceController.addCredential,
+);
+router.get(
+  "/:uuid/credentials/log",
+  authenticate(["admin"]),
+  projectResourceController.getAccessLog,
+);
+router.post(
+  "/:uuid/credentials/:credentialUuid/reveal",
+  authenticate(["admin"]),
+  validate(revealCredentialSchema),
+  projectResourceController.revealCredential,
+);
+router.delete(
+  "/:uuid/credentials/:credentialUuid",
+  authenticate(["admin"]),
+  projectResourceController.deleteCredential,
 );
 
 router.delete(
