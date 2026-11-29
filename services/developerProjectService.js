@@ -42,6 +42,7 @@ function toResponse(project) {
   return {
     uuid: project.uuid,
     name: project.name,
+    code: project.code, // P7 project code
     tier: project.tier,
     status: project.status,
     progress: Number(project.progress),
