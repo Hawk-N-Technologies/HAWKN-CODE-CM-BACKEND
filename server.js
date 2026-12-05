@@ -139,7 +139,6 @@ app.use("/api/project-lead/statuses", projectLeadStatusRoutes); // P9: lead tick
 app.use("/api/best-performers", bestPerformerRoutes); // P10
 app.use("/api", projectModuleRoutes);
 app.use("/api", projectPhaseRoutes);
-app.use("/api", projectTaskRoutes);
 app.use("/api/kanban", kanbanRoutes);
 app.use("/api/tester", testerDashboardRoutes);
 app.use("/api/task-testing", taskTestingRoutes);

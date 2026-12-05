@@ -71,8 +71,9 @@ function serialize(project, operation) {
     deadline: dateOnly(project.deadline),
     clientName: fullName(project.client?.user) || "—",
     technologyStack: operation?.technologyStack || "",
-    erDiagramUploaded: operation?.erDiagramPath,
-    flowchartUploaded: operation?.flowchartPath,
+    // true / false only — the stored file name stays on the server
+    erDiagramUploaded: Boolean(operation?.erDiagramPath),
+    flowchartUploaded: Boolean(operation?.flowchartPath),
     planningStatus: operation?.planningStatus || "NOT_STARTED",
   };
 }
@@ -170,8 +171,6 @@ async function savePlanning(projectUuid, userId, companyId, payload, files) {
   } else {
     await operation.update(updates);
   }
-  if (operation.erDiagramPath) updates.erDiagramStatus = "UPLOADED";
-  if (operation.flowchartPathPath) updates.flowchartStatus = "UPLOADED";
 
   await project.update({
     description: description || null,

@@ -27,8 +27,9 @@ router.get(
 router.put(
   "/projects/:projectUuid",
   authenticate(["developer"]),
-  uploadPlanningDocuments,
+  // Access check first, so a refused request never writes files to disk
   requireProjectLead,
+  uploadPlanningDocuments,
   controller.savePlanning,
 );
 router.get(
