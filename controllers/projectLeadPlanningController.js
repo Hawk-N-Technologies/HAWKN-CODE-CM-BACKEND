@@ -1,6 +1,7 @@
 "use strict";
 
 const planningService = require("../services/projectLeadPlanningService");
+const { removeUploadedFiles } = require("../middleware/planningUpload");
 const logger = require("../utils/logger");
 function sendError(error, res, next) {
   if (error.statusCode) {
@@ -62,6 +63,8 @@ async function savePlanning(req, res, next) {
       data,
     });
   } catch (error) {
+    // Save failed (not your project, invalid date, …) → don't keep the uploaded files
+    removeUploadedFiles(req);
     return sendError(error, res, next);
   }
 }
