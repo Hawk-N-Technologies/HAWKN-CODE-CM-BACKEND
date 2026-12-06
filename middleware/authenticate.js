@@ -2,6 +2,23 @@ const jwtService = require("../services/jwtService");
 const { isSessionValid } = require("../services/sessionService");
 const logger = require("../utils/logger");
 
+/**
+ * CEO: the same access as Admin and HR, without a dashboard of its own.
+ * On a route open to admin the CEO acts as admin, otherwise on a route open
+ * to HR as hr — so every role check further down (services, project access,
+ * …) treats the CEO exactly like that role. Routes open to every logged-in
+ * user keep the real role.
+ */
+function effectiveRole(role, allowedRoles) {
+  if (role !== "ceo" || !Array.isArray(allowedRoles) || !allowedRoles.length) {
+    return role;
+  }
+
+  if (allowedRoles.includes("admin")) return "admin";
+  if (allowedRoles.includes("hr")) return "hr";
+  return role;
+}
+
 function authenticate(allowedRoles) {
   return async function (req, res, next) {
     try {
@@ -35,12 +52,13 @@ function authenticate(allowedRoles) {
         });
       }
 
-      req.user = decoded; // Role authorization
+      // Role authorization (decoded.role stays the real one; CEO → see above)
+      req.user = { ...decoded, role: effectiveRole(decoded.role, allowedRoles) };
 
       if (
         Array.isArray(allowedRoles) &&
         allowedRoles.length > 0 &&
-        !allowedRoles.includes(decoded.role)
+        !allowedRoles.includes(req.user.role)
       ) {
         logger.warn("User does not have required role", {
           userId: decoded.userId,

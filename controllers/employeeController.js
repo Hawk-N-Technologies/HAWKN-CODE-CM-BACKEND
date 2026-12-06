@@ -1,5 +1,22 @@
 const employeeService = require("../services/employeeService");
+const employeeDocumentService = require("../services/employeeDocumentService");
+const { documentsFromRequest } = require("../middleware/employeeDocumentUpload");
 const logger = require("../utils/logger");
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Uploaded documents + who uploaded them, for the service
+function documentOptions(req) {
+  return {
+    documents: documentsFromRequest(req),
+    uploadedBy: req.user.userId,
+  };
+}
+
+// Field-level errors (e.g. bank details) go back with the message
+const fieldErrors = (error) =>
+  Array.isArray(error.errors) ? { errors: error.errors } : {};
 
 const getEmployees = async (req, res) => {
   try {
@@ -84,7 +101,12 @@ const createEmployee = async (req, res) => {
     const companyId = req.user.companyId;
    
 
-    const employee = await employeeService.createEmployee(req.body, companyId);
+    const employee = await employeeService.createEmployee(
+      req.body,
+      companyId,
+      documentOptions(req),
+    );
+    req.employeeDocumentsSaved = true;
 
     return res.status(201).json({
       success: true,
@@ -102,6 +124,7 @@ const createEmployee = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: error.message,
+        ...fieldErrors(error),
       });
     }
 
@@ -120,7 +143,9 @@ const updateEmployee = async (req, res) => {
       id,
       companyId,
       req.body,
+      documentOptions(req),
     );
+    req.employeeDocumentsSaved = true;
 
     return res.status(200).json({
       success: true,
@@ -138,6 +163,7 @@ const updateEmployee = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: error.message,
+        ...fieldErrors(error),
       });
     }
 
@@ -211,7 +237,12 @@ async function createPerson(req, res) {
   try {
     const companyId = req.user.companyId;
 
-    const person = await employeeService.createPerson(req.body, companyId);
+    const person = await employeeService.createPerson(
+      req.body,
+      companyId,
+      documentOptions(req),
+    );
+    req.employeeDocumentsSaved = true;
 
     return res.status(201).json({
       success: true,
@@ -224,6 +255,7 @@ async function createPerson(req, res) {
     return res.status(400).json({
       success: false,
       message: error.message || "Failed to create person.",
+      ...fieldErrors(error),
     });
   }
 }
@@ -236,7 +268,9 @@ async function updatePerson(req, res) {
       req.body,
       personId,
       companyId,
+      documentOptions(req),
     );
+    req.employeeDocumentsSaved = true;
 
     return res.status(200).json({
       success: true,
@@ -249,7 +283,45 @@ async function updatePerson(req, res) {
     return res.status(400).json({
       success: false,
       message: error.message || "Failed to update person.",
+      ...fieldErrors(error),
     });
+  }
+}
+
+// Opens one employee document (PDF / image) of the user's company in the browser
+async function downloadDocument(req, res) {
+  try {
+    if (!UUID_PATTERN.test(req.params.documentUuid || "")) {
+      return res.status(404).json({ success: false, message: "Document not found." });
+    }
+
+    const file = await employeeDocumentService.getDocumentFile(
+      req.user.companyId,
+      req.params.documentUuid,
+    );
+
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Content-Type", file.mimeType);
+    // Shown in the browser tab; saving it keeps the original file name
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+    );
+
+    return res.sendFile(file.filePath, (error) => {
+      if (error && !res.headersSent) {
+        logger.error("Send employee document failed", { error: error.message });
+        res.status(500).json({ success: false, message: "Couldn't open the document." });
+      }
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+
+    logger.error("Open employee document error", { error: error?.message, stack: error?.stack });
+    return res.status(500).json({ success: false, message: "Couldn't open the document." });
   }
 }
 
@@ -263,4 +335,5 @@ module.exports = {
   getPeople,
   createPerson,
   updatePerson,
+  downloadDocument,
 };

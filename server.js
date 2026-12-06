@@ -44,6 +44,7 @@ const projectLeadTechStackRoutes = require("./routes/projectLeadTechStackRoutes"
 const projectLeadTeamRoutes = require("./routes/projectLeadTeamRoutes");
 const projectLeadStatusRoutes = require("./routes/projectLeadStatusRoutes");
 const bestPerformerRoutes = require("./routes/bestPerformerRoutes");
+const birthdayRoutes = require("./routes/birthdayRoutes");
 const kanbanRoutes = require("./routes/kanbanRoutes");
 const testerDashboardRoutes = require("./routes/testerDashboardRoutes");
 const taskTestingRoutes = require("./routes/taskTestingRoutes");
@@ -137,6 +138,7 @@ app.use("/api/project-lead/tech-stack", projectLeadTechStackRoutes);
 app.use("/api/project-lead/team", projectLeadTeamRoutes);
 app.use("/api/project-lead/statuses", projectLeadStatusRoutes); // P9: lead ticks internal statuses
 app.use("/api/best-performers", bestPerformerRoutes); // P10
+app.use("/api/birthdays", birthdayRoutes); // Birthday line on every staff Overview
 app.use("/api", projectModuleRoutes);
 app.use("/api", projectPhaseRoutes);
 app.use("/api/kanban", kanbanRoutes);

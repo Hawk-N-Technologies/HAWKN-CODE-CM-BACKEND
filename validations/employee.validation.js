@@ -1,11 +1,94 @@
 const Joi = require("joi");
 
+/**
+ * State + bank account details. Required when an employee is added (HR
+ * "Add employee" and Admin "People Management"); optional when one is
+ * edited, so older employees can still be saved without them.
+ */
+const employeeDetailsFields = {
+  state: Joi.string().trim().max(100).required().messages({
+    "any.required": "State is required.",
+    "string.empty": "State is required.",
+    "string.max": "State must be at most 100 characters.",
+  }),
+
+  bankAccountHolderName: Joi.string()
+    .trim()
+    .min(2)
+    .max(150)
+    .pattern(/^[a-zA-Z\s.'-]+$/)
+    .required()
+    .messages({
+      "any.required": "Account holder name is required.",
+      "string.empty": "Account holder name is required.",
+      "string.min": "Account holder name must be at least 2 characters.",
+      "string.max": "Account holder name must be at most 150 characters.",
+      "string.pattern.base": "Account holder name can contain letters, spaces, dots, apostrophes and hyphens only.",
+    }),
+
+  bankAccountNumber: Joi.string()
+    .trim()
+    .pattern(/^\d{9,18}$/)
+    .required()
+    .messages({
+      "any.required": "Account number is required.",
+      "string.empty": "Account number is required.",
+      "string.pattern.base": "Account number must contain 9 to 18 digits.",
+    }),
+
+  bankName: Joi.string().trim().min(2).max(150).required().messages({
+    "any.required": "Bank name is required.",
+    "string.empty": "Bank name is required.",
+    "string.min": "Bank name must be at least 2 characters.",
+    "string.max": "Bank name must be at most 150 characters.",
+  }),
+
+  bankIfscCode: Joi.string()
+    .trim()
+    .uppercase()
+    .pattern(/^[A-Z]{4}0[A-Z0-9]{6}$/)
+    .required()
+    .messages({
+      "any.required": "IFSC code is required.",
+      "string.empty": "IFSC code is required.",
+      "string.pattern.base": "Enter a valid 11-character IFSC code (e.g. SBIN0001234).",
+    }),
+
+  bankBranch: Joi.string().trim().max(150).allow("", null).messages({
+    "string.max": "Branch name must be at most 150 characters.",
+  }),
+
+  bankAccountType: Joi.string()
+    .valid("Savings", "Current", "Salary")
+    .required()
+    .messages({
+      "any.required": "Account type is required.",
+      "string.empty": "Account type is required.",
+      "any.only": "Account type must be Savings, Current or Salary.",
+    }),
+};
+
+const EMPLOYEE_DETAIL_KEYS = Object.keys(employeeDetailsFields);
+
+// Adding an employee: everything above is required (except the branch)
+const employeeDetailsSchema = Joi.object(employeeDetailsFields);
+
+// Editing an employee: each field is optional, but must be valid when filled
+const employeeDetailsUpdateSchema = employeeDetailsSchema.fork(
+  EMPLOYEE_DETAIL_KEYS,
+  (schema) => schema.optional().allow("", null),
+);
+
 const createEmployeeSchema = Joi.object({
   firstName: Joi.string().trim().min(2).max(50).required(),
 
   lastName: Joi.string().trim().min(2).max(50).required(),
 
   email: Joi.string().trim().lowercase().email().max(255).required(),
+
+  companyEmail: Joi.string().trim().lowercase().email().max(255).allow("", null).messages({
+    "string.email": "Enter a valid company email address.",
+  }),
 
   password: Joi.string().min(8).max(128).required(),
 
@@ -111,10 +194,9 @@ const createEmployeeSchema = Joi.object({
     .pattern(/^\d{12}$/)
     .required()
     .messages({
-      "any.required": "Aadhaar last 4 digits are required.",
-      "string.empty": "Aadhaar last 4 digits are required.",
-      "string.pattern.base":
-        "Aadhaar last 12 digits must contain exactly 4 digits.",
+      "any.required": "Aadhaar number is required.",
+      "string.empty": "Aadhaar number is required.",
+      "string.pattern.base": "Aadhaar number must contain exactly 12 digits.",
     }),
 
   employmentType: Joi.string()
@@ -130,8 +212,13 @@ const createEmployeeSchema = Joi.object({
       scheme: ["http", "https"],
     })
     .allow("", null),
+
+  ...employeeDetailsFields,
 });
 
 module.exports = {
   createEmployeeSchema,
+  employeeDetailsSchema,
+  employeeDetailsUpdateSchema,
+  EMPLOYEE_DETAIL_KEYS,
 };

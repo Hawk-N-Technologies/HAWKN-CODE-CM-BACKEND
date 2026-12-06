@@ -26,6 +26,7 @@ const PAGE_BY_ROLE = {
   bde: "/bd/best-performers",
   developer: "/developer/best-performers",
   tester: "/tester/best-performers",
+  ceo: "/admin/best-performers",
 };
 
 const ROLE_LABELS = {
@@ -34,6 +35,7 @@ const ROLE_LABELS = {
   developer: "Developer",
   tester: "Tester",
   bde: "Business Development",
+  ceo: "CEO",
 };
 
 function createError(message, statusCode, errors) {

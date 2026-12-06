@@ -72,7 +72,8 @@ function initializeNotificationSocket(httpServer) {
 
     socket.join(`user:${companyId}:${userId}`);
 
-    if (role === "admin") {
+    // CEO has the same access as admin, so the same live updates
+    if (role === "admin" || role === "ceo") {
       socket.join(`admin:${companyId}`);
     }
   });

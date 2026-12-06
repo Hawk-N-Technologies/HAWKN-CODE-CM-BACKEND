@@ -21,6 +21,10 @@ async function seedUsers() {
         description: "Business Development Executive",
       },
       {
+        name: "ceo",
+        description: "Chief Executive Officer",
+      },
+      {
         name: "client",
         description: "Client user",
       },

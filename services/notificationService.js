@@ -1,3 +1,4 @@
+const { Op } = require("@sequelize/core");
 const Notification = require("../models/Notification");
 const User = require("../models/User");
 const Role = require("../models/Role");
@@ -72,12 +73,16 @@ async function notifyRole({
     throw new Error("Company ID and role name are required.");
   }
 
+  // The CEO has admin + HR access, so also gets admin and HR notifications
+  const name = String(roleName).toLowerCase();
+  const roleNames = ["admin", "hr"].includes(name) ? [name, "ceo"] : [name];
+
   const users = await User.findAll({
     where: { companyId, isActive: true },
     include: [{
       model: Role,
       as: "role",
-      where: { name: String(roleName).toLowerCase(), isActive: true },
+      where: { name: { [Op.in]: roleNames }, isActive: true },
       attributes: [],
       required: true,
     }],
