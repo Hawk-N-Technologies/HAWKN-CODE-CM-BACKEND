@@ -52,6 +52,11 @@ const Employee = sequelize.define(
       allowNull: true,
     },
 
+    state: {
+      type: DataTypes.STRING(100),
+      allowNull: true,
+    },
+
     country: {
       type: DataTypes.STRING(100),
       allowNull: true,
@@ -140,6 +145,46 @@ const Employee = sequelize.define(
       type: DataTypes.TEXT,
       allowNull: true,
       field: "photo_url",
+    },
+
+    // Bank account the salary is paid into
+    bankAccountHolderName: {
+      type: DataTypes.STRING(150),
+      allowNull: true,
+      field: "bank_account_holder_name",
+    },
+
+    bankAccountNumber: {
+      type: DataTypes.STRING(20),
+      allowNull: true,
+      field: "bank_account_number",
+    },
+
+    bankName: {
+      type: DataTypes.STRING(150),
+      allowNull: true,
+      field: "bank_name",
+    },
+
+    bankIfscCode: {
+      type: DataTypes.STRING(11),
+      allowNull: true,
+      field: "bank_ifsc_code",
+    },
+
+    bankBranch: {
+      type: DataTypes.STRING(150),
+      allowNull: true,
+      field: "bank_branch",
+    },
+
+    bankAccountType: {
+      type: DataTypes.STRING(20),
+      allowNull: true,
+      field: "bank_account_type",
+      validate: {
+        isIn: [["Savings", "Current", "Salary"]],
+      },
     },
   },
   {

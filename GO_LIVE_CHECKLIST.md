@@ -97,6 +97,7 @@ The live portal is the Docker + nginx build (`Dockerfile`, `nginx.conf`):
 ## 9. After launch
 
 - [ ] Daily database backup (e.g. `pg_dump` on a schedule) and one test restore
+- [ ] The `uploads/` folder is kept between deploys (a Docker volume) and backed up too — it holds BRDs, project documents and employee documents (PAN, Aadhaar, bank passbook, photo)
 - [ ] Password resets: only HR / Admin reset passwords — a reset logs the user out of every device
 - [ ] Someone named owns the server logs for the first week
 - [ ] New code always goes `feature branch → dev → staging → main`; run `npm run migrate` on the server after each release (migrations only add, they never drop data)

@@ -4,7 +4,7 @@
  * One-time setup for a CLEAN live database:  npm run setup:production
  *
  * Creates (only what's missing — safe to run twice):
- *   - the 7 roles the app needs
+ *   - the 8 roles the app needs
  *   - the company + its profile
  *   - the FIRST admin account (real email, strong password)
  *
@@ -30,6 +30,7 @@ const { DEMO_EMAILS } = require("../config/productionChecks");
 const ROLES = [
   { name: "admin", description: "System administrator" },
   { name: "bde", description: "Business Development Executive" },
+  { name: "ceo", description: "Chief Executive Officer" },
   { name: "client", description: "Client user" },
   { name: "developer", description: "Developer" },
   { name: "hr", description: "Human Resources" },

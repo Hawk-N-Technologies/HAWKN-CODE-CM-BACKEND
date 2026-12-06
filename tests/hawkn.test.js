@@ -2360,3 +2360,239 @@ describe("Best performer of the month + client status steps (P10)", () => {
     assert.equal((await S.adminA.request("GET", `/client/projects/${D.statusProject.uuid}/statuses`)).status, 403);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Employee profile details: state, bank details, documents, CEO, birthdays
+// ---------------------------------------------------------------------------
+
+describe("Employee details, documents, CEO role and birthdays", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const DOCUMENT_DIR = path.join(__dirname, "..", "uploads", "employee-documents");
+  const PDF = Buffer.from("%PDF-1.4\n%test\n");
+  const PNG = Buffer.from(
+    "89504E470D0A1A0A0000000D49484452000000010000000108060000001F15C4890000000D4944415478DA63F8CFC0F01F0005000201E2D8E2A90000000049454E44AE426082",
+    "hex",
+  );
+  const ALL_FILES = {
+    panCard: ["pan.pdf", "application/pdf", PDF],
+    aadhaarCard: ["aadhaar.pdf", "application/pdf", PDF],
+    bankPassbook: ["passbook.png", "image/png", PNG],
+    passportPhoto: ["photo.png", "image/png", PNG],
+  };
+  const TODAY_IST = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  // Files in uploads/employee-documents
+  const filesOnDisk = () => (fs.existsSync(DOCUMENT_DIR) ? fs.readdirSync(DOCUMENT_DIR).length : 0);
+
+  // Multipart request with fields + files, like the Add / Edit forms send
+  const sendForm = async (session, method, url, fields, files = {}) => {
+    const form = new FormData();
+    for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
+    for (const [key, [name, type, bytes]] of Object.entries(files)) {
+      form.append(key, new Blob([bytes], { type }), name);
+    }
+    const res = await fetch(`${helpers.BASE}${url}`, {
+      method,
+      headers: { Cookie: session.cookie },
+      body: form,
+    });
+    return { status: res.status, body: await res.json() };
+  };
+
+  const roleUuid = async (name) =>
+    (await one(`SELECT uuid FROM roles WHERE name = :name`, { name })).uuid;
+
+  const employeeFields = async (email, role = "developer") => ({
+    firstName: "Asha",
+    lastName: "Kulkarni",
+    email,
+    password: PASSWORD,
+    confirmPassword: PASSWORD,
+    roleUuid: await roleUuid(role),
+    salary: 45000,
+    phone1: "9876543210",
+    phone1CountryCode: "+91",
+    city: "Pune",
+    state: "Maharashtra",
+    country: "India",
+    joiningDate: "2026-01-05",
+    dateOfBirth: "1998-08-12",
+    linkedinUrl: "https://linkedin.com/in/asha",
+    githubUrl: "https://github.com/asha",
+    aadhaarLast4: "123412341234",
+    bankAccountHolderName: "Asha Kulkarni",
+    bankAccountNumber: "123456789012",
+    bankName: "HDFC Bank",
+    bankIfscCode: "hdfc0001234",
+    bankAccountType: "Savings",
+  });
+
+  before(async () => {
+    S.hr = S.hr || S.hrA || (await helpers.Session.login("hr@gmail.com", "Hr@12345"));
+  });
+
+  it("migration 054: CEO role, new employee columns, documents table, company email length", async () => {
+    assert.ok(await one(`SELECT id FROM roles WHERE name = 'ceo'`));
+    const columns = (await q(
+      `SELECT column_name, character_maximum_length AS len FROM information_schema.columns WHERE table_name = 'employees'`,
+    )).reduce((all, row) => ({ ...all, [row.column_name]: row.len }), {});
+    for (const column of ["state", "bank_account_holder_name", "bank_account_number", "bank_name", "bank_ifsc_code", "bank_branch", "bank_account_type"]) {
+      assert.ok(column in columns, `${column} exists`);
+    }
+    assert.equal(Number(columns.company_email), 255);
+    assert.ok(await one(`SELECT to_regclass('employee_documents') AS t`).then((row) => row.t));
+  });
+
+  it("HR adds an employee with state, bank details and all 4 documents", async () => {
+    const before = filesOnDisk();
+    const res = await sendForm(S.hr, "POST", "/employees", await employeeFields("asha.k@test.com"), ALL_FILES);
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+
+    const data = res.body.data;
+    assert.equal(data.state, "Maharashtra");
+    assert.equal(data.bankIfscCode, "HDFC0001234", "IFSC stored in capitals");
+    assert.equal(data.bankAccountType, "Savings");
+    assert.equal(data.documents.panCard.fileName, "pan.pdf");
+    assert.equal(data.documents.passportPhoto.fileName, "photo.png");
+    assert.equal(filesOnDisk(), before + 4);
+    D.asha = data;
+  });
+
+  it("adding needs every document, valid bank details and a photo image — nothing is left on disk", async () => {
+    const before = filesOnDisk();
+
+    const missing = await sendForm(S.hr, "POST", "/employees", await employeeFields("no.docs@test.com"), {
+      panCard: ALL_FILES.panCard,
+      passportPhoto: ALL_FILES.passportPhoto,
+    });
+    assert.equal(missing.status, 400);
+    assert.match(missing.body.message, /Aadhaar card, Bank passbook/);
+
+    const badIfsc = await sendForm(
+      S.hr, "POST", "/employees",
+      { ...(await employeeFields("bad.ifsc@test.com")), bankIfscCode: "1234" },
+      ALL_FILES,
+    );
+    assert.equal(badIfsc.status, 400);
+    assert.ok(badIfsc.body.errors.some((error) => error.field === "bankIfscCode"));
+
+    const noState = await employeeFields("no.state@test.com");
+    delete noState.state;
+    assert.equal((await sendForm(S.hr, "POST", "/employees", noState, ALL_FILES)).status, 400);
+
+    const pdfPhoto = await sendForm(S.hr, "POST", "/employees", await employeeFields("pdf.photo@test.com"), {
+      ...ALL_FILES,
+      passportPhoto: ["photo.pdf", "application/pdf", PDF],
+    });
+    assert.equal(pdfPhoto.status, 400);
+    assert.match(pdfPhoto.body.message, /Passport size photo/);
+
+    await new Promise((resolve) => setTimeout(resolve, 200)); // file removal is async
+    assert.equal(filesOnDisk(), before, "failed requests remove their uploads");
+    assert.equal(await one(`SELECT id FROM users WHERE email IN ('no.docs@test.com','bad.ifsc@test.com','no.state@test.com','pdf.photo@test.com')`), undefined);
+  });
+
+  it("documents open for HR and admin of the same company only", async () => {
+    const url = `${helpers.BASE}/employees/documents/${D.asha.documents.panCard.uuid}`;
+    const asHr = await fetch(url, { headers: { Cookie: S.hr.cookie } });
+    assert.equal(asHr.status, 200);
+    assert.equal(asHr.headers.get("content-type"), "application/pdf");
+    assert.equal(asHr.headers.get("x-content-type-options"), "nosniff");
+
+    assert.equal((await fetch(url, { headers: { Cookie: S.adminA.cookie } })).status, 200);
+    assert.equal((await fetch(url, { headers: { Cookie: S.adminB.cookie } })).status, 404);
+    assert.equal((await fetch(url, { headers: { Cookie: S.leadA.cookie } })).status, 403);
+    assert.equal((await fetch(`${helpers.BASE}/employees/documents/not-a-uuid`, { headers: { Cookie: S.hr.cookie } })).status, 404);
+  });
+
+  it("editing: a new file replaces the old one; bank details stay optional", async () => {
+    const oldKey = (await one(
+      `SELECT storage_key FROM employee_documents WHERE uuid = :uuid`,
+      { uuid: D.asha.documents.panCard.uuid },
+    )).storage_key;
+
+    const res = await sendForm(S.hr, "PUT", `/employees/${D.asha.id}`, { bankBranch: "Baner" }, {
+      panCard: ["pan-new.pdf", "application/pdf", PDF],
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.data.documents.panCard.fileName, "pan-new.pdf");
+    assert.equal(res.body.data.bankBranch, "Baner");
+    assert.equal(res.body.data.bankName, "HDFC Bank", "untouched fields stay");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(!fs.existsSync(path.join(DOCUMENT_DIR, oldKey)), "old PAN file removed");
+
+    // an older employee without bank details can still be edited (JSON, no files)
+    const teamDev = await S.hr.request("PUT", `/employees/${D.teamDevId}`, { city: "Mumbai" });
+    assert.equal(teamDev.status, 200, JSON.stringify(teamDev.body));
+  });
+
+  it("admin People Management: same fields + documents; account status and salary save", async () => {
+    const fields = { ...(await employeeFields("ceo@test.com", "ceo")), firstName: "Vikram", lastName: "Shah", isActive: "true" };
+    const res = await sendForm(S.adminA, "POST", "/employees/create", fields, ALL_FILES);
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.ok(res.body.data.userUuid);
+
+    const row = await one(
+      `SELECT e.state, e.bank_ifsc_code, e.joining_date::text AS joining_date, s.salary
+         FROM employees e JOIN users u ON u.id = e.user_id
+         LEFT JOIN employee_salaries s ON s.employee_id = e.id
+        WHERE u.email = 'ceo@test.com'`,
+    );
+    assert.equal(row.state, "Maharashtra");
+    assert.equal(row.bank_ifsc_code, "HDFC0001234");
+    assert.equal(row.joining_date, "2026-01-05");
+    assert.equal(Number(row.salary), 45000);
+
+    const people = (await S.adminA.request("GET", "/employees/getPeople?search=Vikram")).body.data;
+    assert.equal(people[0].role, "ceo");
+    assert.equal(people[0].bankName, "HDFC Bank");
+    assert.equal(people[0].documents.aadhaarCard.fileName, "aadhaar.pdf");
+  });
+
+  it("only one CEO per company", async () => {
+    const second = await sendForm(S.adminA, "POST", "/employees/create", await employeeFields("ceo2@test.com", "ceo"), ALL_FILES);
+    assert.equal(second.status, 400);
+    assert.match(second.body.message, /CEO account already exists/);
+
+    const viaHr = await sendForm(S.hr, "PUT", `/employees/${D.asha.id}`, { roleUuid: await roleUuid("ceo") });
+    assert.equal(viaHr.status, 400);
+  });
+
+  it("the CEO opens every Admin and HR area, nothing else", async () => {
+    S.ceo = await helpers.Session.login("ceo@test.com", PASSWORD);
+    assert.equal((await S.ceo.request("GET", "/admin/overview")).status, 200);
+    assert.equal((await S.ceo.request("GET", "/employees")).status, 200);
+    assert.equal((await S.ceo.request("GET", "/payroll/salaries")).status, 200);
+    assert.equal((await S.ceo.request("GET", "/developer/projects")).status, 403);
+    assert.equal((await S.ceo.request("GET", "/client/projects")).status, 403);
+    assert.equal((await S.hr.request("GET", "/admin/overview")).status, 403, "HR still can't open admin pages");
+  });
+
+  it("today's birthdays: own company, active staff only, 'isYou' for the viewer, no clients", async () => {
+    await run(
+      `UPDATE employees SET date_of_birth = :dob WHERE id = :id`,
+      { dob: `1996-${TODAY_IST.slice(5)}`, id: D.teamDevId },
+    );
+
+    const asLead = await S.leadA.request("GET", "/birthdays/today");
+    assert.equal(asLead.status, 200);
+    assert.equal(asLead.body.data.date, TODAY_IST);
+    const teamDev = asLead.body.data.people.find((person) => person.name === "Team Dev");
+    assert.ok(teamDev, JSON.stringify(asLead.body.data));
+    assert.equal(teamDev.isYou, false);
+
+    const asSelf = await S.teamDev.request("GET", "/birthdays/today");
+    assert.equal(asSelf.body.data.people.find((person) => person.name === "Team Dev").isYou, true);
+
+    const otherCompany = await S.adminB.request("GET", "/birthdays/today");
+    assert.ok(!otherCompany.body.data.people.some((person) => person.name === "Team Dev"));
+
+    assert.equal((await S.ceo.request("GET", "/birthdays/today")).status, 200);
+    assert.equal((await S.clientA.request("GET", "/birthdays/today")).status, 403);
+
+    await run(`UPDATE employees SET employment_status = 'Exited' WHERE id = :id`, { id: D.teamDevId });
+    const afterExit = await S.leadA.request("GET", "/birthdays/today");
+    assert.ok(!afterExit.body.data.people.some((person) => person.name === "Team Dev"), "exited staff are left out");
+    await run(`UPDATE employees SET employment_status = 'Active', date_of_birth = NULL WHERE id = :id`, { id: D.teamDevId });
+  });
+});

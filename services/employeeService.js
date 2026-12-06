@@ -7,7 +7,116 @@ const sequelize = require("../config/db");
 const bcrypt = require("bcrypt");
 const Joi = require("joi");
 const { setSalarySchema } = require("../validations/payroll.validation");
+const {
+  employeeDetailsSchema,
+  employeeDetailsUpdateSchema,
+  EMPLOYEE_DETAIL_KEYS,
+} = require("../validations/employee.validation");
+const employeeDocumentService = require("./employeeDocumentService");
 const logger = require("../utils/logger");
+
+const CEO_ROLE = "ceo";
+const EMPLOYMENT_TYPES = ["Full Time", "Intern", "Probation"];
+const EMPLOYMENT_STATUSES = ["Active", "On Leave", "Exited"];
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function badRequest(message, errors) {
+  const error = new Error(message);
+  error.statusCode = 400;
+  if (errors) error.errors = errors;
+  return error;
+}
+
+// Forms are sent as multipart, so booleans arrive as "true" / "false"
+function toBoolean(value) {
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return value;
+}
+
+/**
+ * State + bank details. required: true when adding an employee; when editing
+ * only the fields that were sent are checked (an empty value clears it).
+ * Returns the cleaned values (trimmed, IFSC in capitals), keyed like the model.
+ */
+function validateEmployeeDetails(data, { required }) {
+  const input = Object.fromEntries(
+    EMPLOYEE_DETAIL_KEYS.filter((key) => data[key] !== undefined).map((key) => [
+      key,
+      data[key],
+    ]),
+  );
+
+  const schema = required ? employeeDetailsSchema : employeeDetailsUpdateSchema;
+  const { error, value } = schema.validate(input, { abortEarly: false });
+
+  if (error) {
+    throw badRequest(
+      error.details[0].message,
+      error.details.map((detail) => ({
+        field: detail.path.join("."),
+        message: detail.message,
+      })),
+    );
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).map(([key, fieldValue]) => [
+      key,
+      fieldValue === "" || fieldValue === undefined ? null : fieldValue,
+    ]),
+  );
+}
+
+// Only one person in a company can have the CEO role
+async function assertCeoRoleAvailable(role, companyId, exceptUserId, transaction) {
+  if (role?.name !== CEO_ROLE) return;
+
+  const existing = await User.findOne({
+    where: {
+      companyId,
+      roleId: role.id,
+      ...(exceptUserId ? { id: { [Op.ne]: exceptUserId } } : {}),
+    },
+    attributes: ["id"],
+    transaction,
+  });
+
+  if (existing) {
+    throw badRequest(
+      "A CEO account already exists. Only one person can have the CEO role.",
+    );
+  }
+}
+
+function validateEmploymentFields({ employmentType, employmentStatus }) {
+  if (employmentType !== undefined && !EMPLOYMENT_TYPES.includes(employmentType)) {
+    throw badRequest(`Employment type must be one of: ${EMPLOYMENT_TYPES.join(", ")}.`);
+  }
+
+  if (
+    employmentStatus !== undefined &&
+    !EMPLOYMENT_STATUSES.includes(employmentStatus)
+  ) {
+    throw badRequest(
+      `Employment status must be one of: ${EMPLOYMENT_STATUSES.join(", ")}.`,
+    );
+  }
+}
+
+// Employee row → plain object with its documents ({ panCard, … } or null each)
+async function withDocuments(employees) {
+  const list = employees.filter(Boolean);
+  const documents = await employeeDocumentService.documentsByEmployee(
+    list.map((employee) => employee.id),
+  );
+
+  return list.map((employee) => ({
+    ...employee.toJSON(),
+    documents:
+      documents.get(employee.id) || employeeDocumentService.emptyDocuments(),
+  }));
+}
 
 const countryCodeRegex = /^\+[1-9]\d{0,2}$/;
 const phoneNumberRegex = /^\d{4,15}$/;
@@ -75,12 +184,11 @@ function validateRequiredEmployeeFields(data) {
     ],
     [
       "aadhaarLast4",
-      "Aadhaar last 4 digits",
+      "Aadhaar number",
       Joi.string()
         .pattern(/^\d{12}$/)
         .messages({
-          "string.pattern.base":
-            "Aadhaar last 4 digits must contain exactly 4 digits.",
+          "string.pattern.base": "Aadhaar number must contain exactly 12 digits.",
         }),
     ],
   ];
@@ -229,7 +337,7 @@ async function getAllEmployees(
   });
 
   return {
-    rows,
+    rows: await withDocuments(rows),
     pagination: {
       total: count,
       page: currentPage,
@@ -241,7 +349,7 @@ async function getAllEmployees(
 
 async function getEmployeeById(employeeId, companyId) {
   try {
-    return await Employee.findOne({
+    const employee = await Employee.findOne({
       where: {
         id: employeeId,
         companyId,
@@ -263,6 +371,11 @@ async function getEmployeeById(employeeId, companyId) {
         },
       ],
     });
+
+    if (!employee) return null;
+
+    const [result] = await withDocuments([employee]);
+    return result;
   } catch (error) {
     throw error;
   }
@@ -301,7 +414,11 @@ async function getAllRoles() {
   }
 }
 
-async function createEmployee(data, companyId) {
+async function createEmployee(
+  data,
+  companyId,
+  { documents = [], uploadedBy = null } = {},
+) {
   const transaction = await sequelize.startUnmanagedTransaction();
 
   try {
@@ -335,6 +452,8 @@ async function createEmployee(data, companyId) {
 
     validateContactDetails(data);
     validateRequiredEmployeeFields(data);
+    const details = validateEmployeeDetails(data, { required: true });
+    employeeDocumentService.assertAllDocuments(documents);
 
     const role = await Role.findOne({
       where: {
@@ -347,6 +466,8 @@ async function createEmployee(data, companyId) {
     if (!role) {
       throw new Error("Invalid or inactive role.");
     }
+
+    await assertCeoRoleAvailable(role, companyId, null, transaction);
 
     const existingUser = await User.findOne({
       where: {
@@ -402,6 +523,7 @@ async function createEmployee(data, companyId) {
         employmentType,
         employmentStatus,
         photoUrl,
+        ...details,
       },
       {
         transaction,
@@ -425,6 +547,13 @@ async function createEmployee(data, companyId) {
       { transaction },
     );
 
+    await employeeDocumentService.saveDocuments({
+      employee,
+      documents,
+      uploadedBy,
+      transaction,
+    });
+
     await transaction.commit();
 
     return await getEmployeeById(employee.id, companyId);
@@ -434,7 +563,12 @@ async function createEmployee(data, companyId) {
   }
 }
 
-async function updateEmployee(employeeId, companyId, data) {
+async function updateEmployee(
+  employeeId,
+  companyId,
+  data,
+  { documents = [], uploadedBy = null } = {},
+) {
   const transaction = await sequelize.startUnmanagedTransaction();
   try {
     const employee = await Employee.findOne({
@@ -488,6 +622,8 @@ async function updateEmployee(employeeId, companyId, data) {
     } = data;
 
     validateContactDetails(data);
+    validateEmploymentFields(data);
+    const details = validateEmployeeDetails(data, { required: false });
 
     /**
      * --------------------------------------------------
@@ -498,6 +634,8 @@ async function updateEmployee(employeeId, companyId, data) {
 
     if (roleUuid !== undefined) {
       const role = await getRoleByUuid(roleUuid, transaction);
+
+      await assertCeoRoleAvailable(role, companyId, employee.user.id, transaction);
 
       roleId = role.id;
     }
@@ -661,6 +799,8 @@ async function updateEmployee(employeeId, companyId, data) {
       ...(photoUrl !== undefined && {
         photoUrl: photoUrl || null,
       }),
+
+      ...details,
     };
 
     await employee.update(employeeUpdateData, {
@@ -701,7 +841,18 @@ async function updateEmployee(employeeId, companyId, data) {
         );
       }
     }
+
+    // A newly uploaded document replaces the old file of the same type
+    const replacedKeys = await employeeDocumentService.saveDocuments({
+      employee,
+      documents,
+      uploadedBy,
+      transaction,
+    });
+
     await transaction.commit();
+
+    replacedKeys.forEach(employeeDocumentService.removeFile);
 
     return await getEmployeeById(employeeId, companyId);
   } catch (error) {
@@ -734,6 +885,13 @@ async function deleteEmployee(employeeId, companyId) {
       throw new Error("Employee not found.");
     }
 
+    // Document rows go with the employee (ON DELETE CASCADE); files are
+    // removed after the commit
+    const documentKeys = await employeeDocumentService.storageKeysForEmployee(
+      employee.id,
+      transaction,
+    );
+
     // Delete user.
     // Employee will be deleted automatically if
     // employee.user_id has ON DELETE CASCADE.
@@ -746,6 +904,8 @@ async function deleteEmployee(employeeId, companyId) {
     });
 
     await transaction.commit();
+
+    documentKeys.forEach(employeeDocumentService.removeFile);
 
     return true;
   } catch (error) {
@@ -864,6 +1024,7 @@ async function getPeople(companyId, options = {}) {
           "companyEmail",
           "address",
           "city",
+          "state",
           "country",
           "phone1",
           "phone1CountryCode",
@@ -879,6 +1040,12 @@ async function getPeople(companyId, options = {}) {
           "employmentType",
           "employmentStatus",
           "photoUrl",
+          "bankAccountHolderName",
+          "bankAccountNumber",
+          "bankName",
+          "bankIfscCode",
+          "bankBranch",
+          "bankAccountType",
         ],
 
         where: employeeWhere,
@@ -891,6 +1058,10 @@ async function getPeople(companyId, options = {}) {
     distinct: true,
     subQuery: false,
   });
+
+  const documentsByEmployee = await employeeDocumentService.documentsByEmployee(
+    result.rows.map((user) => user.employee?.id),
+  );
 
   const rows = result.rows.map((user) => {
     const employee = user.employee;
@@ -927,6 +1098,7 @@ async function getPeople(companyId, options = {}) {
 
       address: employee?.address ?? null,
       city: employee?.city ?? null,
+      state: employee?.state ?? null,
       country: employee?.country ?? null,
 
       joiningDate: employee?.joiningDate ?? null,
@@ -944,6 +1116,19 @@ async function getPeople(companyId, options = {}) {
         employee?.employmentStatus ?? (user.isActive ? "Active" : "Inactive"),
 
       photoUrl: employee?.photoUrl ?? null,
+
+      bankAccountHolderName: employee?.bankAccountHolderName ?? null,
+      bankAccountNumber: employee?.bankAccountNumber ?? null,
+      bankName: employee?.bankName ?? null,
+      bankIfscCode: employee?.bankIfscCode ?? null,
+      bankBranch: employee?.bankBranch ?? null,
+      bankAccountType: employee?.bankAccountType ?? null,
+
+      documents: employee
+        ? documentsByEmployee.get(employee.id) ||
+          employeeDocumentService.emptyDocuments()
+        : null,
+
       isEmployee: Boolean(employee),
     };
   });
@@ -961,7 +1146,11 @@ async function getPeople(companyId, options = {}) {
   };
 }
 
-async function createPerson(data, companyId) {
+async function createPerson(
+  data,
+  companyId,
+  { documents = [], uploadedBy = null } = {},
+) {
   const transaction = await sequelize.startUnmanagedTransaction();
 
   try {
@@ -986,11 +1175,26 @@ async function createPerson(data, companyId) {
       githubUrl,
       aadhaarLast4,
       salary,
-      isActive = true,
+      companyEmail,
+      joiningDate,
+      employmentType = "Full Time",
+      employmentStatus = "Active",
     } = data;
+    const isActive = data.isActive === undefined ? true : toBoolean(data.isActive);
 
     validateContactDetails(data);
     validateRequiredEmployeeFields(data);
+    validateEmploymentFields({ employmentType, employmentStatus });
+    const details = validateEmployeeDetails(data, { required: true });
+    employeeDocumentService.assertAllDocuments(documents);
+
+    if (typeof isActive !== "boolean") {
+      throw new Error("Account status must be true or false.");
+    }
+
+    if (companyEmail && !EMAIL_REGEX.test(String(companyEmail).trim())) {
+      throw new Error("Enter a valid company email address.");
+    }
 
     /**
      * Required fields.
@@ -1049,6 +1253,8 @@ async function createPerson(data, companyId) {
     if (!role) {
       throw new Error("Invalid or inactive role.");
     }
+
+    await assertCeoRoleAvailable(role, companyId, null, transaction);
 
     /**
      * Check duplicate email inside company.
@@ -1110,15 +1316,28 @@ async function createPerson(data, companyId) {
         linkedinUrl: linkedinUrl.trim(),
         githubUrl: githubUrl.trim(),
         aadhaarLast4: aadhaarLast4.trim(),
+        companyEmail: optionalText(companyEmail),
+        joiningDate: joiningDate || null,
+        employmentType,
+        employmentStatus,
+        ...details,
       },
       { transaction },
     );
 
     await saveEmployeeSalary(employee.id, salary, transaction);
 
+    await employeeDocumentService.saveDocuments({
+      employee,
+      documents,
+      uploadedBy,
+      transaction,
+    });
+
     await transaction.commit();
 
     return {
+      userUuid: user.uuid,
       firstName: user.firstName,
       lastName: user.lastName,
       email: user.email,
@@ -1130,7 +1349,12 @@ async function createPerson(data, companyId) {
   }
 }
 
-async function updatePerson(data, personId, companyId) {
+async function updatePerson(
+  data,
+  personId,
+  companyId,
+  { documents = [], uploadedBy = null } = {},
+) {
   const transaction = await sequelize.startUnmanagedTransaction();
 
   try {
@@ -1156,11 +1380,15 @@ async function updatePerson(data, personId, companyId) {
       address,
       city,
       country,
-      isActive,
       salary,
+      employmentType,
+      employmentStatus,
     } = data;
+    const isActive = toBoolean(data.isActive);
 
     validateContactDetails(data);
+    validateEmploymentFields({ employmentType, employmentStatus });
+    const details = validateEmployeeDetails(data, { required: false });
 
     const user = await User.findOne({
       where: {
@@ -1170,19 +1398,21 @@ async function updatePerson(data, personId, companyId) {
       transaction,
     });
 
+    if (!user) {
+      throw new Error("User not found.");
+    }
+
     const emp = await Employee.findOne({
       where: {
         userId: user.id,
       },
+      transaction,
     });
 
     if (!emp) {
       throw new Error("Employee record not found.");
     }
 
-    if (!user) {
-      throw new Error("User not found.");
-    }
     const updateData = {};
 
     if (firstName !== undefined) {
@@ -1269,6 +1499,8 @@ async function updatePerson(data, personId, companyId) {
         throw new Error("Invalid or inactive role.");
       }
 
+      await assertCeoRoleAvailable(role, companyId, user.id, transaction);
+
       updateData.roleId = role.id;
     }
 
@@ -1311,7 +1543,10 @@ async function updatePerson(data, personId, companyId) {
       employeeUpdateData.phone1CountryCode = phone1CountryCode?.trim() || null;
     }
 
-    if (companyEmail !== null && companyEmail !== "") {
+    // An empty company email clears it
+    if (companyEmail === "" || companyEmail === null) {
+      employeeUpdateData.companyEmail = null;
+    } else if (companyEmail !== undefined) {
       const normalizedEmail = companyEmail.trim();
 
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
@@ -1386,18 +1621,26 @@ async function updatePerson(data, personId, companyId) {
       employeeUpdateData.linkedinUrl = linkedinUrl?.trim() || null;
     }
 
-    // Aadhaar last four digits
+    // Aadhaar number (12 digits, the same rule as when adding)
     if (aadhaarLast4 !== undefined) {
       const value = aadhaarLast4?.trim() || null;
 
-      if (value !== null && !/^\d{4}$/.test(value)) {
-        throw new Error(
-          "Aadhaar last four digits must contain exactly 4 digits.",
-        );
+      if (value !== null && !/^\d{12}$/.test(value)) {
+        throw new Error("Aadhaar number must contain exactly 12 digits.");
       }
 
       employeeUpdateData.aadhaarLast4 = value;
     }
+
+    if (employmentType !== undefined) {
+      employeeUpdateData.employmentType = employmentType;
+    }
+
+    if (employmentStatus !== undefined) {
+      employeeUpdateData.employmentStatus = employmentStatus;
+    }
+
+    Object.assign(employeeUpdateData, details);
 
     // Update User
     if (Object.keys(updateData).length > 0) {
@@ -1411,9 +1654,20 @@ async function updatePerson(data, personId, companyId) {
 
     await saveEmployeeSalary(emp.id, salary, transaction);
 
+    // A newly uploaded document replaces the old file of the same type
+    const replacedKeys = await employeeDocumentService.saveDocuments({
+      employee: emp,
+      documents,
+      uploadedBy,
+      transaction,
+    });
+
     await transaction.commit();
 
+    replacedKeys.forEach(employeeDocumentService.removeFile);
+
     return {
+      userUuid: user.uuid,
       firstName: user.firstName,
       lastName: user.lastName,
       email: user.email,
