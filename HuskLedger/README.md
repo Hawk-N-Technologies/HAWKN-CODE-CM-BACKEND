@@ -50,17 +50,39 @@ Check: <http://localhost:8020/api/v1/health> shows `"database": "ok"`.
 python manage.py test
 ```
 
-## API (phase 1)
+## API
 
 All responses use `{success, data, message}` or `{success: false, code, message, errors}`.
+Weights are numbers in **kg**. Locations: `YARD`, `LOADING`, `MILL_THICK`, `MILL_THIN`.
 
 | Method | Path | Who |
 | --- | --- | --- |
 | GET | `/api/v1/health` | public |
 | GET | `/api/v1/auth/csrf` | public (sets `hl_csrftoken`) |
 | POST | `/api/v1/auth/login` | public, CSRF + 10/min per IP |
-| POST | `/api/v1/auth/logout` | signed in |
-| GET | `/api/v1/auth/me` | signed in |
+| POST | `/api/v1/auth/logout` · GET `/api/v1/auth/me` | signed in |
+| GET | `/api/v1/entries?date=2026-12-07` or `?month=2026-12` (+ `location`, `kind`) | Admin, User |
+| POST | `/api/v1/entries` | Admin, User |
+| GET | `/api/v1/entries/{id}` | Admin, User |
+| PATCH / DELETE | `/api/v1/entries/{id}` | **Admin only** |
+| GET | `/api/v1/stock/today?date=` (default today) | Admin, User |
+| GET | `/api/v1/stock/ledger?month=2026-12&location=YARD` | Admin, User |
+| GET | `/api/v1/stock/master?month=2026-12` | Admin, User |
+
+### Entry rules
+
+- **Yard / Loading Point:** send `bags` + `kg`.
+- **Thick / Thin husk:** send `bags` + `loose_qtl` (+ `batch_no` for In). kg = (bags × `HL_MILL_BAG_QTL` + loose) × 100, calculated by the server.
+- `kind`: `IN`, or `OUT` (dispatch, consumption, moved on). No future dates.
+- Stock can never go below zero on any day, including after a back-dated Out, an edit or a delete (`STOCK_NEGATIVE`).
+- Opening stock = an `IN` entry on the first day, with note "Opening stock".
+- Every create, edit and delete is written to the audit log (Django admin → Audit logs).
+
+### Reports
+
+- `today`: opening, in, out and closing (bags + kg) per location, plus total closing kg.
+- `ledger`: one row per day for one location, like the monthly Excel sheet. Future days are left out.
+- `master`: closing kg per location per day + total, like the Husk Stock Master Report.
 
 ## Layout
 
@@ -68,5 +90,6 @@ All responses use `{success, data, message}` or `{success: false, code, message,
 config/          settings (all from environment), urls, wsgi/asgi, .env loader
 apps/common/     response envelope, error handler, health check, test runner
 apps/accounts/   user model (ADMIN / USER), login, create_hl_user command
+apps/stock/      entries, audit log, stock maths (calc.py), reports
 tests/           automated tests
 ```
