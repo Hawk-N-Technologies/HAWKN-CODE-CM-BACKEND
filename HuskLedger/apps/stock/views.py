@@ -1,3 +1,4 @@
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.views import APIView
@@ -7,6 +8,7 @@ from apps.common.exceptions import AppError
 from apps.common.responses import success_response
 
 from . import services
+from .export import build_month_workbook
 from .models import Entry, Location
 from .serializers import EntrySerializer
 
@@ -101,3 +103,28 @@ class MasterView(APIView):
             closing = {loc: rows[loc][i]["closing"]["kg"] for loc in services.LOCATIONS}
             days.append({"date": base["date"], **closing, "total": sum(closing.values())})
         return success_response({"month": f"{first:%Y-%m}", "locations": LABELS, "days": days})
+
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class ExportMonthView(APIView):
+    """GET /export/month?month=YYYY-MM -> HuskLedger_YYYY-MM.xlsx (Master, 4 location sheets, Entries)."""
+
+    def get(self, request):
+        first, last = services.parse_month(request.query_params.get("month"))
+        if first > last:
+            raise AppError("MONTH_NOT_STARTED", "That month has not started yet.")
+        entries = [
+            {
+                "id": e.pk, "date": e.date, "location": e.location, "kind": e.kind, "bags": e.bags, "kg": e.kg,
+                "loose_qtl": e.loose_qtl, "batch_no": e.batch_no, "note": e.note,
+                "created_by": e.created_by.username, "updated_by": e.updated_by.username if e.updated_by else "",
+            }
+            for e in _entries().filter(date__range=(first, last)).order_by("date", "id")
+        ]
+        content = build_month_workbook(first, services.summary(first, last), entries)
+        response = HttpResponse(content, content_type=XLSX)
+        response["Content-Disposition"] = f'attachment; filename="HuskLedger_{first:%Y-%m}.xlsx"'
+        response["Cache-Control"] = "no-store"
+        return response

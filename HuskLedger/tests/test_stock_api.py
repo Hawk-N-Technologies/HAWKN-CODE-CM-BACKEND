@@ -149,3 +149,36 @@ class StockApiTests(TestCase):
 
     def test_login_required(self):
         self.assertEqual(APIClient().get("/api/v1/stock/today").status_code, 401)
+
+
+class ExportApiTests(TestCase):
+    def setUp(self):
+        self.clerk = User.objects.create_user("clerk", password="x", role=User.Role.USER)
+        self.api = APIClient()
+        self.api.force_authenticate(self.clerk)
+
+    def test_month_workbook(self):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        self.api.post("/api/v1/entries", {"date": YESTERDAY.isoformat(), "location": "YARD", "kind": "IN",
+                                          "bags": 370, "kg": "22892.90", "note": "=1+1"}, format="json")
+        r = self.api.get(f"/api/v1/export/month?month={YESTERDAY:%Y-%m}")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        self.assertEqual(r["Content-Disposition"], f'attachment; filename="HuskLedger_{YESTERDAY:%Y-%m}.xlsx"')
+        self.assertEqual(r["Cache-Control"], "no-store")
+        wb = load_workbook(BytesIO(r.content))
+        self.assertEqual(wb.sheetnames, ["Master", "Yard", "Loading Point", "Thick Husk", "Thin Husk", "Entries"])
+        row = next(row for row in wb["Master"].iter_rows(min_row=5, values_only=True) if row[0].date() == YESTERDAY)
+        self.assertEqual(row[1], 22892.9)
+        self.assertEqual(wb["Entries"]["I4"].value, "'=1+1")
+
+    def test_bad_and_future_month(self):
+        self.assertEqual(self.api.get("/api/v1/export/month?month=2026-13").json()["code"], "INVALID_MONTH")
+        nxt = (TODAY.replace(day=28) + timedelta(days=5)).strftime("%Y-%m")
+        self.assertEqual(self.api.get(f"/api/v1/export/month?month={nxt}").json()["code"], "MONTH_NOT_STARTED")
+
+    def test_login_required(self):
+        self.assertEqual(APIClient().get("/api/v1/export/month?month=2026-12").status_code, 401)

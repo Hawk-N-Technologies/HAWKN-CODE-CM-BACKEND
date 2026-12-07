@@ -68,6 +68,10 @@ Weights are numbers in **kg**. Locations: `YARD`, `LOADING`, `MILL_THICK`, `MILL
 | GET | `/api/v1/stock/today?date=` (default today) | Admin, User |
 | GET | `/api/v1/stock/ledger?month=2026-12&location=YARD` | Admin, User |
 | GET | `/api/v1/stock/master?month=2026-12` | Admin, User |
+| GET | `/api/v1/export/month?month=2026-12` | Admin, User (downloads `HuskLedger_2026-12.xlsx`) |
+| GET | `/api/v1/users` | **Admin only** |
+| POST | `/api/v1/users` `{username, password, role, first_name, last_name}` | **Admin only** |
+| PATCH | `/api/v1/users/{id}` `{first_name, last_name, role, is_active, password}` | **Admin only** |
 
 ### Entry rules
 
@@ -77,6 +81,19 @@ Weights are numbers in **kg**. Locations: `YARD`, `LOADING`, `MILL_THICK`, `MILL
 - Stock can never go below zero on any day, including after a back-dated Out, an edit or a delete (`STOCK_NEGATIVE`).
 - Opening stock = an `IN` entry on the first day, with note "Opening stock".
 - Every create, edit and delete is written to the audit log (Django admin → Audit logs).
+
+### Users
+
+- Roles: `ADMIN` (also gets Django admin access) and `USER`.
+- Passwords: 10+ characters, not only numbers, not a common password, not like the username.
+- No delete: deactivate instead, so the names on old entries and the audit log stay. Deactivating or resetting a password ends that user's sessions at once.
+- An admin cannot deactivate or demote their own account, so there is always an active admin.
+
+### Excel export
+
+One workbook per month: **Master** (closing kg per location + total, same column order as the Husk Stock Master Report),
+one sheet per location (daily opening / in / out / closing, bags + kg, or qtl for milling) and **Entries** (every entry, with who entered and edited it).
+Text that users typed can never run as a formula in Excel.
 
 ### Reports
 
@@ -89,7 +106,7 @@ Weights are numbers in **kg**. Locations: `YARD`, `LOADING`, `MILL_THICK`, `MILL
 ```
 config/          settings (all from environment), urls, wsgi/asgi, .env loader
 apps/common/     response envelope, error handler, health check, test runner
-apps/accounts/   user model (ADMIN / USER), login, create_hl_user command
-apps/stock/      entries, audit log, stock maths (calc.py), reports
+apps/accounts/   user model (ADMIN / USER), login, users admin API, create_hl_user command
+apps/stock/      entries, audit log, stock maths (calc.py), reports, Excel export (export.py)
 tests/           automated tests
 ```
