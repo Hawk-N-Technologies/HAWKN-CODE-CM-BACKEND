@@ -5,20 +5,20 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PORT=8020 \
+    PORT=32449 \
     DB_CONN_MAX_AGE=60
 
-WORKDIR /app
+WORKDIR /HuskLedger
 
 COPY requirements.txt .
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY . .
 
-RUN useradd --create-home --uid 10001 appuser && chown -R appuser /app
+RUN useradd --create-home --uid 10001 appuser && chown -R appuser /HuskLedger
 USER appuser
 
-EXPOSE 8020
+EXPOSE 32449
 
 # Configuration comes from environment variables at runtime (see .env.example).
 CMD ["sh", "-c", "python manage.py migrate --noinput && python manage.py collectstatic --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:${PORT} --workers ${GUNICORN_WORKERS:-3} --timeout 30 --access-logfile -"]
