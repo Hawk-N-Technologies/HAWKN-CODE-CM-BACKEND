@@ -149,6 +149,11 @@ class StockApiTests(TestCase):
 
     def test_login_required(self):
         self.assertEqual(APIClient().get("/api/v1/stock/today").status_code, 401)
+        self.assertEqual(APIClient().get("/api/v1/config").status_code, 401)
+
+    @override_settings(HL_MILL_BAG_QTL="0.40")
+    def test_config_gives_bag_weight(self):
+        self.assertEqual(self.api.get("/api/v1/config").json()["data"], {"mill_bag_qtl": 0.4})
 
 
 class ExportApiTests(TestCase):

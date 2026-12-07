@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import status
@@ -17,6 +18,13 @@ LABELS = dict(Location.choices)
 
 def _entries():
     return Entry.objects.select_related("created_by", "updated_by")
+
+
+class ConfigView(APIView):
+    """GET /config - settings the screens need: the milling bag weight for the live qtl preview."""
+
+    def get(self, request):
+        return success_response({"mill_bag_qtl": float(settings.HL_MILL_BAG_QTL)})
 
 
 class EntryListCreateView(APIView):
