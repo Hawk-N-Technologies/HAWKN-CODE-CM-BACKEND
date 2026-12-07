@@ -1,5 +1,5 @@
-# HuskLedger backend. Build from inside HuskLedger/:
-#   docker build -t huskledger-backend .
+# HuskLedger backend. Build from repository root:
+#   docker build -f HuskLedger/Dockerfile -t huskledger-backend .
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -10,10 +10,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /HuskLedger
 
-COPY requirements.txt .
+COPY HuskLedger/requirements.txt .
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
-COPY . .
+COPY HuskLedger/ .
 
 RUN useradd --create-home --uid 10001 appuser && chown -R appuser /HuskLedger
 USER appuser
