@@ -22,7 +22,7 @@ CSRF_TRUSTED_ORIGINS = env_list(
 )
 
 APP_NAME = "HuskLedger"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -34,6 +34,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "apps.common",
     "apps.accounts",
+    "apps.stock",
 ]
 
 MIDDLEWARE = [
@@ -123,6 +124,8 @@ SECURE_HSTS_INCLUDE_SUBDOMAINS = env_bool("DJANGO_HSTS_INCLUDE_SUBDOMAINS", defa
 SILENCED_SYSTEM_CHECKS = ["security.W021"]  # HSTS preload is a whole-domain decision
 
 HL_LOGIN_RATE = env_str("HL_LOGIN_RATE", "10/min")
+# Weight of one milling bag in quintals (matches the current Milling Unit sheets)
+HL_MILL_BAG_QTL = env_str("HL_MILL_BAG_QTL", "0.35")
 
 # ---------------------------------------------------------------------------
 # Django REST Framework
@@ -134,6 +137,7 @@ REST_FRAMEWORK = {
     + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else []),
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     "EXCEPTION_HANDLER": "apps.common.exceptions.api_exception_handler",
+    "COERCE_DECIMAL_TO_STRING": False,  # weights go out as numbers, not strings
 }
 
 # ---------------------------------------------------------------------------
