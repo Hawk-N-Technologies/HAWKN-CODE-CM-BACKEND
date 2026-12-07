@@ -22,7 +22,7 @@ CSRF_TRUSTED_ORIGINS = env_list(
 )
 
 APP_NAME = "HuskLedger"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.4.0"
 
 INSTALLED_APPS = [
     "django.contrib.admin",
