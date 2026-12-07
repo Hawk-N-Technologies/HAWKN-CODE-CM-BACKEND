@@ -1,0 +1,5 @@
+# HuskLedger backend. Python 3.12+. Same versions as AMPL_Packing_POC.
+Django>=5.2,<5.3
+djangorestframework>=3.16,<4
+psycopg[binary]>=3.2,<4
+gunicorn>=23,<24
