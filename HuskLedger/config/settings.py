@@ -22,7 +22,7 @@ CSRF_TRUSTED_ORIGINS = env_list(
 )
 
 APP_NAME = "HuskLedger"
-APP_VERSION = "0.4.0"
+APP_VERSION = "1.0.0"
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -111,7 +111,8 @@ SESSION_COOKIE_SECURE = COOKIE_SECURE
 CSRF_COOKIE_SECURE = COOKIE_SECURE
 SESSION_COOKIE_AGE = env_int("SESSION_COOKIE_AGE_SECONDS", 60 * 60 * 12)  # one shift
 
-if env_bool("DJANGO_BEHIND_HTTPS_PROXY", default=False):
+BEHIND_PROXY = env_bool("DJANGO_BEHIND_HTTPS_PROXY", default=False)
+if BEHIND_PROXY:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     USE_X_FORWARDED_HOST = True
 
@@ -124,6 +125,17 @@ SECURE_HSTS_INCLUDE_SUBDOMAINS = env_bool("DJANGO_HSTS_INCLUDE_SUBDOMAINS", defa
 SILENCED_SYSTEM_CHECKS = ["security.W021"]  # HSTS preload is a whole-domain decision
 
 HL_LOGIN_RATE = env_str("HL_LOGIN_RATE", "10/min")
+
+# The login limit counts attempts in this cache. A file cache is shared by all
+# gunicorn workers on the machine (the default in-memory cache is per worker,
+# which would multiply the limit by the number of workers).
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": env_str("HL_CACHE_DIR", "/tmp/huskledger-cache"),
+    }
+}
+
 # Weight of one milling bag in quintals (matches the current Milling Unit sheets)
 HL_MILL_BAG_QTL = env_str("HL_MILL_BAG_QTL", "0.35")
 
@@ -137,6 +149,9 @@ REST_FRAMEWORK = {
     + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else []),
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
     "EXCEPTION_HANDLER": "apps.common.exceptions.api_exception_handler",
+    # Proxies in front of Django (nginx = 1). The login limit then uses the address nginx saw,
+    # not an X-Forwarded-For value the browser could make up to dodge the limit.
+    "NUM_PROXIES": env_int("HL_NUM_PROXIES", 1 if BEHIND_PROXY else 0),
     "COERCE_DECIMAL_TO_STRING": False,  # weights go out as numbers, not strings
 }
 

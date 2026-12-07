@@ -68,6 +68,7 @@ Weights are numbers in **kg**. Locations: `YARD`, `LOADING`, `MILL_THICK`, `MILL
 | GET | `/api/v1/stock/today?date=` (default today) | Admin, User |
 | GET | `/api/v1/stock/ledger?month=2026-12&location=YARD` | Admin, User |
 | GET | `/api/v1/stock/master?month=2026-12` | Admin, User |
+| GET | `/api/v1/config` (milling bag weight for the entry preview) | Admin, User |
 | GET | `/api/v1/export/month?month=2026-12` | Admin, User (downloads `HuskLedger_2026-12.xlsx`) |
 | GET | `/api/v1/users` | **Admin only** |
 | POST | `/api/v1/users` `{username, password, role, first_name, last_name}` | **Admin only** |
@@ -110,3 +111,9 @@ apps/accounts/   user model (ADMIN / USER), login, users admin API, create_hl_us
 apps/stock/      entries, audit log, stock maths (calc.py), reports, Excel export (export.py)
 tests/           automated tests
 ```
+
+## Deployment
+
+See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) (server setup, Docker, nginx, backups, go-live checks)
+and [`docs/production.env.example`](docs/production.env.example). The nginx example is in the frontend repo:
+`HuskLedger/deploy/nginx.conf.example`.

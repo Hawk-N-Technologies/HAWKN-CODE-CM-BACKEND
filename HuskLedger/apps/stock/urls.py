@@ -5,6 +5,7 @@ from . import views
 app_name = "stock"
 
 urlpatterns = [
+    path("config", views.ConfigView.as_view(), name="config"),
     path("entries", views.EntryListCreateView.as_view(), name="entry-list"),
     path("entries/<int:pk>", views.EntryDetailView.as_view(), name="entry-detail"),
     path("stock/today", views.TodayView.as_view(), name="today"),

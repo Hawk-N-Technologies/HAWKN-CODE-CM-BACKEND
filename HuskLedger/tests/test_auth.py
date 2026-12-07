@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
@@ -66,6 +67,18 @@ class AuthFlowTests(TestCase):
     def test_login_without_csrf_is_rejected(self):
         r = self.client.post("/api/v1/auth/login", {"username": "clerk", "password": PASSWORD}, format="json")
         self.assertEqual(r.status_code, 403)
+
+    @override_settings(HL_LOGIN_RATE="2/min", REST_FRAMEWORK={**settings.REST_FRAMEWORK, "NUM_PROXIES": 1})
+    def test_made_up_forwarded_for_does_not_dodge_the_limit(self):
+        # Behind nginx: the browser's own X-Forwarded-For part changes, nginx's last part does not.
+        def attempt(fake):
+            self.client.get("/api/v1/auth/csrf")
+            return self.client.post(
+                "/api/v1/auth/login", {"username": "clerk", "password": "wrong-password-1"}, format="json",
+                HTTP_X_CSRFTOKEN=self.client.cookies["hl_csrftoken"].value,
+                HTTP_X_FORWARDED_FOR=f"{fake}, 10.0.0.9",
+            ).status_code
+        self.assertEqual([attempt("1.1.1.1"), attempt("2.2.2.2"), attempt("3.3.3.3")], [400, 400, 429])
 
     @override_settings(HL_LOGIN_RATE="2/min")
     def test_login_is_rate_limited(self):
