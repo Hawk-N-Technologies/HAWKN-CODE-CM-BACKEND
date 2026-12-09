@@ -41,13 +41,41 @@ class ExportTests(unittest.TestCase):
 
     def test_master_matches_report_columns_and_totals(self):
         ws = self.wb["Master"]
-        self.assertEqual(ws["A1"].value, "Husk Stock Master Report · December 2026")
-        self.assertEqual([c.value for c in ws[4]],
-                         ["Date", "Yard (kg)", "Loading Point (kg)", "Thin Husk (kg)", "Thick Husk (kg)", "Total (kg)"])
-        self.assertEqual([c.value for c in ws[6]], [datetime(2026, 12, 2), 21892.9, 0, 306, 783, 22981.9])
+
+        self.assertEqual(
+            ws["A1"].value,
+            "Husk Stock Master Report · December 2026"
+        )
+
+        self.assertEqual(
+            [c.value for c in ws[4]],
+            [
+                "Date",
+                "Time",
+                "Yard (kg)",
+                "Loading Point (kg)",
+                "Thin Husk (kg)",
+                "Thick Husk (kg)",
+                "Total (kg)",
+            ],
+        )
+
+        self.assertEqual(
+            [c.value for c in ws[6]],
+            [
+                datetime(2026, 12, 2),
+                "18:00",
+                21892.9,
+                0,
+                306,
+                783,
+                22981.9,
+            ],
+        )
+
         self.assertEqual(ws["A6"].number_format, "DD.MM.YYYY")
-        self.assertEqual(ws["B6"].number_format, "#,##0.00")
-        self.assertEqual(ws.max_row, 6)  # one row per day
+        self.assertEqual(ws["C6"].number_format, "#,##0.00")
+        self.assertEqual(ws.max_row, 6)
 
     def test_location_sheet_daily_ledger(self):
         ws = self.wb["Yard"]

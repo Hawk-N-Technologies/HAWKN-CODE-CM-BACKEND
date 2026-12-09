@@ -11,5 +11,6 @@ urlpatterns = [
     path("stock/today", views.TodayView.as_view(), name="today"),
     path("stock/ledger", views.LedgerView.as_view(), name="ledger"),
     path("stock/master", views.MasterView.as_view(), name="master"),
+    path("stock/report-time", views.DailyReportTimeView.as_view(), name="report-time"),
     path("export/month", views.ExportMonthView.as_view(), name="export-month"),
 ]
