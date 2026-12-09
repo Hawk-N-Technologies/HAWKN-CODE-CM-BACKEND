@@ -76,3 +76,21 @@ class AuditLog(models.Model):
 
     def __str__(self) -> str:
         return f"{self.action} entry {self.entry_id}"
+
+
+class DailyReportTime(models.Model):
+    """User-selected reporting time for a daily Husk Stock Master row."""
+
+    report_date = models.DateField(unique=True)
+    report_time = models.TimeField(default="18:00")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+", null=True, blank=True
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "hl_daily_report_time"
+        ordering = ["report_date"]
+
+    def __str__(self):
+        return f"{self.report_date} {self.report_time}"

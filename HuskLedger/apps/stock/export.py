@@ -76,19 +76,19 @@ def _widths(ws, widths):
         ws.column_dimensions[get_column_letter(col)].width = width
 
 
-def _master(ws, title, ledger):
+def _master(ws, title, ledger, report_times=None):
     ws.title = "Master"
     ws["A1"] = f"Husk Stock Master Report · {title}"
     ws["A1"].font = TITLE
     ws["A2"] = "Closing stock at the end of each day, in kg."
-    _head(ws, 4, ["Date"] + [f"{LABELS[loc]} (kg)" for loc in MASTER_ORDER] + ["Total (kg)"])
+    _head(ws, 4, ["Date", "Time"] + [f"{LABELS[loc]} (kg)" for loc in MASTER_ORDER] + ["Total (kg)"])
     days = ledger[LOCATIONS[0]]
     for i, day in enumerate(days):
         closing = [ledger[loc][i]["closing"]["kg"] for loc in MASTER_ORDER]
-        _row(ws, 5 + i, [day["date"], *closing, sum(closing, Decimal(0))], [DATE_FMT] + [KG_FMT] * 5)
-        ws.cell(row=5 + i, column=6).font = BOLD
-    ws.freeze_panes = "B5"
-    _widths(ws, [13, 14, 19, 16, 16, 15])
+        _row(ws, 5 + i, [day["date"], (report_times or {}).get(day["date"], "18:00"), *closing, sum(closing, Decimal(0))], [DATE_FMT, None] + [KG_FMT] * 5)
+        ws.cell(row=5 + i, column=7).font = BOLD
+    ws.freeze_panes = "C5"
+    _widths(ws, [13, 12, 14, 19, 16, 16, 15])
     _print_setup(ws, "4:4")
 
 
@@ -139,7 +139,7 @@ def _entries(ws, title, entries):
     _print_setup(ws, "3:3")
 
 
-def build_month_workbook(first: date, ledger: dict, entries: list) -> bytes:
+def build_month_workbook(first: date, ledger: dict, entries: list, report_times=None) -> bytes:
     """
     first:   first day of the month
     ledger:  {location: [{date, opening, in, out, closing}, ...]}  (services.summary)
@@ -147,7 +147,7 @@ def build_month_workbook(first: date, ledger: dict, entries: list) -> bytes:
     """
     title = first.strftime("%B %Y")
     wb = Workbook()
-    _master(wb.active, title, ledger)
+    _master(wb.active, title, ledger, report_times)
     for loc in LOCATIONS:
         _location(wb.create_sheet(), title, loc, ledger[loc])
     _entries(wb.create_sheet(), title, entries)

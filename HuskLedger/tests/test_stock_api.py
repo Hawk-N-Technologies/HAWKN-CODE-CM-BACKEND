@@ -80,11 +80,12 @@ class StockApiTests(TestCase):
         self.assertEqual(r.json()["code"], "STOCK_NEGATIVE")
 
     # --- edit / delete ----------------------------------------------------
-    def test_user_cannot_edit_or_delete(self):
+    def test_clerk_can_edit_and_delete_entries(self):
         pk = self.post(location="YARD", kind="IN", bags=1, kg="10").json()["data"]["id"]
-        self.assertEqual(self.api.patch(f"/api/v1/entries/{pk}", {"kg": "11"}, format="json").status_code, 403)
-        self.assertEqual(self.api.delete(f"/api/v1/entries/{pk}").status_code, 403)
-        self.assertEqual(self.api.get(f"/api/v1/entries/{pk}").status_code, 200)
+        updated = self.api.patch(f"/api/v1/entries/{pk}", {"kg": "11"}, format="json")
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()["data"]["kg"], 11)
+        self.assertEqual(self.api.delete(f"/api/v1/entries/{pk}").status_code, 200)
 
     def test_admin_edit_and_delete_are_audited(self):
         pk = self.post(location="YARD", kind="IN", bags=1, kg="10").json()["data"]["id"]
@@ -147,6 +148,29 @@ class StockApiTests(TestCase):
         r = self.api.get(f"/api/v1/entries?date={YESTERDAY}&location=yard").json()["data"]
         self.assertEqual([e["location"] for e in r], ["YARD"])
 
+    def test_master_report_time_can_be_customized(self):
+        day = YESTERDAY.isoformat()
+        saved = self.api.put("/api/v1/stock/report-time", {"date": day, "time": "14:35"}, format="json")
+        self.assertEqual(saved.status_code, 200, saved.json())
+        master = self.api.get(f"/api/v1/stock/master?month={YESTERDAY:%Y-%m}").json()["data"]
+        row = next(item for item in master["days"] if item["date"] == day)
+        self.assertEqual(row["time"], "14:35")
+
+    def test_invalid_master_report_time_rejected(self):
+        response = self.api.put("/api/v1/stock/report-time", {"date": YESTERDAY.isoformat(), "time": "25:99"}, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_custom_master_time_is_in_excel_export(self):
+        day = YESTERDAY.isoformat()
+        self.api.put("/api/v1/stock/report-time", {"date": day, "time": "14:35"}, format="json")
+        from io import BytesIO
+        from openpyxl import load_workbook
+
+        response = self.api.get(f"/api/v1/export/month?month={YESTERDAY:%Y-%m}")
+        workbook = load_workbook(BytesIO(response.content))
+        row = next(item for item in workbook["Master"].iter_rows(min_row=5, values_only=True) if item[0].date() == YESTERDAY)
+        self.assertEqual(row[1], "14:35")
+
     def test_login_required(self):
         self.assertEqual(APIClient().get("/api/v1/stock/today").status_code, 401)
         self.assertEqual(APIClient().get("/api/v1/config").status_code, 401)
@@ -177,7 +201,8 @@ class ExportApiTests(TestCase):
         wb = load_workbook(BytesIO(r.content))
         self.assertEqual(wb.sheetnames, ["Master", "Yard", "Loading Point", "Thick Husk", "Thin Husk", "Entries"])
         row = next(row for row in wb["Master"].iter_rows(min_row=5, values_only=True) if row[0].date() == YESTERDAY)
-        self.assertEqual(row[1], 22892.9)
+        self.assertEqual(row[1], "18:00")
+        self.assertEqual(row[2], 22892.9)
         self.assertEqual(wb["Entries"]["I4"].value, "'=1+1")
 
     def test_bad_and_future_month(self):

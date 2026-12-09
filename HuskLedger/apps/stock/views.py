@@ -1,16 +1,19 @@
+from datetime import time
+
 from django.conf import settings
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.views import APIView
 
-from apps.accounts.permissions import IsHlAdmin, IsHlUser
+from apps.accounts.permissions import IsHlUser
 from apps.common.exceptions import AppError
 from apps.common.responses import success_response
 
 from . import services
 from .export import build_month_workbook
-from .models import Entry, Location
+from .models import DailyReportTime, Entry, Location
 from .serializers import EntrySerializer
 
 LABELS = dict(Location.choices)
@@ -57,10 +60,10 @@ class EntryListCreateView(APIView):
 
 
 class EntryDetailView(APIView):
-    """GET /entries/{id} (anyone)   PATCH, DELETE /entries/{id} (admin only)"""
+    """GET /entries/{id} (anyone)   PATCH, DELETE /entries/{id} (any active HuskLedger user)"""
 
     def get_permissions(self):
-        return [IsHlUser()] if self.request.method == "GET" else [IsHlAdmin()]
+        return [IsHlUser()]
 
     def get(self, request, pk):
         return success_response(EntrySerializer(get_object_or_404(_entries(), pk=pk)).data)
@@ -106,11 +109,48 @@ class MasterView(APIView):
     def get(self, request):
         first, last = services.parse_month(request.query_params.get("month"))
         rows = services.summary(first, last) if first <= last else {loc: [] for loc in services.LOCATIONS}
+        report_times = {
+            item.report_date: item.report_time.strftime("%H:%M")
+            for item in DailyReportTime.objects.filter(report_date__range=(first, last))
+        }
         days = []
         for i, base in enumerate(rows[services.LOCATIONS[0]]):
             closing = {loc: rows[loc][i]["closing"]["kg"] for loc in services.LOCATIONS}
-            days.append({"date": base["date"], **closing, "total": sum(closing.values())})
+            days.append({
+                "date": base["date"], "time": report_times.get(base["date"], "18:00"),
+                **closing, "total": sum(closing.values()),
+            })
         return success_response({"month": f"{first:%Y-%m}", "locations": LABELS, "days": days})
+
+
+class DailyReportTimeView(APIView):
+    """GET/PUT /stock/report-time?date=YYYY-MM-DD for the Master report row."""
+
+    def get(self, request):
+        day = services.parse_day(request.query_params.get("date"))
+        record = DailyReportTime.objects.filter(report_date=day).first()
+        return success_response({
+            "date": day,
+            "time": record.report_time.strftime("%H:%M") if record else "18:00",
+        })
+
+    def put(self, request):
+        day = services.parse_day(request.data.get("date"))
+        value = request.data.get("time")
+        try:
+            parsed = time.fromisoformat(value)
+        except (TypeError, ValueError):
+            raise AppError("INVALID_TIME", "Time must be entered in HH:MM format.")
+        if day > timezone.localdate():
+            raise AppError("INVALID_DATE", "Report date cannot be in the future.")
+        record, _ = DailyReportTime.objects.update_or_create(
+            report_date=day,
+            defaults={"report_time": parsed, "updated_by": request.user},
+        )
+        return success_response({
+            "date": record.report_date,
+            "time": record.report_time.strftime("%H:%M"),
+        }, message="Report time saved.")
 
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -131,7 +171,11 @@ class ExportMonthView(APIView):
             }
             for e in _entries().filter(date__range=(first, last)).order_by("date", "id")
         ]
-        content = build_month_workbook(first, services.summary(first, last), entries)
+        report_times = {
+            item.report_date: item.report_time.strftime("%H:%M")
+            for item in DailyReportTime.objects.filter(report_date__range=(first, last))
+        }
+        content = build_month_workbook(first, services.summary(first, last), entries, report_times)
         response = HttpResponse(content, content_type=XLSX)
         response["Content-Disposition"] = f'attachment; filename="HuskLedger_{first:%Y-%m}.xlsx"'
         response["Cache-Control"] = "no-store"
