@@ -1,8 +1,8 @@
 """
-Monthly Excel workbook. No Django imports (like calc.py), so it is easy to test.
+Excel workbook for a date range. No Django imports (like calc.py), so it is easy to test.
 
-Sheets: Master, one per location (daily opening / in / out / closing), Entries.
-Input is what services.summary() and the Entry rows already give the API, so the
+Sheets (P8): Yard Husk Stock, New Milling Husk Stock, Husk Loading Area, Report, Entries.
+Input is what services.all_area_rows() and the Entry rows already give the API, so the
 file always shows the same numbers as the screen.
 """
 from datetime import date
@@ -13,27 +13,30 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-LOCATIONS = ["YARD", "LOADING", "MILL_THICK", "MILL_THIN"]
-LABELS = {"YARD": "Yard", "LOADING": "Loading Point", "MILL_THICK": "Thick Husk", "MILL_THIN": "Thin Husk"}
-MILL = {"MILL_THICK", "MILL_THIN"}
-KIND_LABELS = {  # same words as the app
+AREA_LABELS = {"YARD": "Yard Husk Stock", "MILL": "New Milling Husk Stock", "LOADING": "Husk Loading Area"}
+LOCATION_AREA = {"YARD": "Yard Husk Stock", "MILL_THICK": "New Milling Husk Stock", "MILL_THIN": "New Milling Husk Stock",
+                 "MILL": "New Milling Husk Stock", "LOADING": "Husk Loading Area"}
+LOCATION_LABELS = {"YARD": "Yard", "MILL_THICK": "Thick Husk", "MILL_THIN": "Thin Husk", "MILL": "New Milling", "LOADING": "Husk Loading Area"}
+KIND_LABELS = {  # same words as the app; "(before P8)" = entry types no longer accepted
     "YARD": {"IN": "In", "OUT": "Out"},
-    "LOADING": {"IN": "In", "OUT": "Consumption"},
-    "MILL_THICK": {"IN": "Produced", "OUT": "Moved out"},
-    "MILL_THIN": {"IN": "Produced", "OUT": "Moved out"},
+    "MILL_THICK": {"IN": "Produced", "OUT": "Out (before P8)"},
+    "MILL_THIN": {"IN": "Produced", "OUT": "Out (before P8)"},
+    "MILL": {"OUT": "Out"},
+    "LOADING": {"IN": "In (before P8)", "OUT": "Consumption"},
 }
-MASTER_ORDER = ["YARD", "LOADING", "MILL_THIN", "MILL_THICK"]  # column order of the Husk Stock Master Report
+QTL_LOCATIONS = {"MILL_THICK", "MILL_THIN", "MILL"}
 
 DATE_FMT = "DD.MM.YYYY"
 KG_FMT = "#,##0.00"
 QTL_FMT = "#,##0.00"
+AVG_FMT = "#,##0.000"
 BAGS_FMT = "#,##0"
 BOLD = Font(bold=True)
 TITLE = Font(bold=True, size=13)
 HEAD_FILL = PatternFill("solid", fgColor="E7E9EC")
 THIN = Side(style="thin", color="B7BCC4")
 BOX = Border(top=THIN, bottom=THIN, left=THIN, right=THIN)
-CENTER = Alignment(horizontal="center", vertical="center")
+CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 UNSAFE_START = ("=", "+", "-", "@", "\t", "\r")
 
 
@@ -47,10 +50,27 @@ def qtl(kg) -> Decimal:
     return Decimal(kg) / 100
 
 
+def avg(weight, bags):
+    """Average weight per bag, or empty when no bags."""
+    return (Decimal(weight) / bags).quantize(Decimal("0.001")) if bags else None
+
+
 def _head(ws, row, values):
     for col, value in enumerate(values, start=1):
         cell = ws.cell(row=row, column=col, value=value)
         cell.font, cell.fill, cell.border, cell.alignment = BOLD, HEAD_FILL, BOX, CENTER
+
+
+def _groups(ws, row, groups):
+    """Top header row: [(label, width_in_columns), ...] merged across their columns."""
+    col = 1
+    for label, span in groups:
+        for c in range(col, col + span):
+            cell = ws.cell(row=row, column=c, value=label if c == col else None)
+            cell.font, cell.fill, cell.border, cell.alignment = BOLD, HEAD_FILL, BOX, CENTER
+        if span > 1:
+            ws.merge_cells(start_row=row, start_column=col, end_row=row, end_column=col + span - 1)
+        col += span
 
 
 def _row(ws, row, values, formats):
@@ -76,81 +96,132 @@ def _widths(ws, widths):
         ws.column_dimensions[get_column_letter(col)].width = width
 
 
-def _master(ws, title, ledger, report_times=None):
-    ws.title = "Master"
-    ws["A1"] = f"Husk Stock Master Report · {title}"
+def _sheet(ws, name, period, note, groups, heads, rows, widths):
+    """Title, note, two header rows (group + column), data rows, freeze, print setup."""
+    ws.title = name
+    ws["A1"] = f"{name} · {period}"
     ws["A1"].font = TITLE
-    ws["A2"] = "Closing stock at the end of each day, in kg."
-    _head(ws, 4, ["Date", "Time"] + [f"{LABELS[loc]} (kg)" for loc in MASTER_ORDER] + ["Total (kg)"])
-    days = ledger[LOCATIONS[0]]
-    for i, day in enumerate(days):
-        closing = [ledger[loc][i]["closing"]["kg"] for loc in MASTER_ORDER]
-        _row(ws, 5 + i, [day["date"], (report_times or {}).get(day["date"], "18:00"), *closing, sum(closing, Decimal(0))], [DATE_FMT, None] + [KG_FMT] * 5)
-        ws.cell(row=5 + i, column=7).font = BOLD
-    ws.freeze_panes = "C5"
-    _widths(ws, [13, 12, 14, 19, 16, 16, 15])
-    _print_setup(ws, "4:4")
-
-
-def _location(ws, title, loc, days):
-    mill = loc in MILL
-    unit = "qtl" if mill else "kg"
-    fmt = QTL_FMT if mill else KG_FMT
-    ws.title = LABELS[loc]
-    ws["A1"] = f"{LABELS[loc]} · {title}"
-    ws["A1"].font = TITLE
-    ws["A2"] = f"Weights in {unit}." + (" 1 qtl = 100 kg." if mill else "")
-    groups = ["Opening", KIND_LABELS[loc]["IN"], KIND_LABELS[loc]["OUT"], "Closing"]
-    _head(ws, 4, ["Date"] + [g for g in groups for _ in (0, 1)])
-    _head(ws, 5, [""] + ["Bags", unit] * 4)
+    ws["A2"] = note
+    _groups(ws, 4, groups)
+    _head(ws, 5, heads)
     ws.merge_cells("A4:A5")
-    for g in range(4):
-        ws.merge_cells(start_row=4, start_column=2 + 2 * g, end_row=4, end_column=3 + 2 * g)
-    for i, day in enumerate(days):
-        values, formats = [day["date"]], [DATE_FMT]
-        for part in ("opening", "in", "out", "closing"):
-            kg = day[part]["kg"]
-            values += [day[part]["bags"], qtl(kg) if mill else kg]
-            formats += [BAGS_FMT, fmt]
+    for i, (values, formats) in enumerate(rows):
         _row(ws, 6 + i, values, formats)
     ws.freeze_panes = "B6"
-    _widths(ws, [13] + [9, 13] * 4)
+    _widths(ws, widths)
     _print_setup(ws, "4:5")
 
 
-def _entries(ws, title, entries):
+def _yard(ws, period, rows):
+    data = []
+    for d in rows:
+        o, i, out, c = d["opening"], d["in"], d["out"], d["closing"]
+        data.append((
+            [d["date"], o["bags"], o["kg"], i["bags"], i["kg"], out["bags"], avg(out["kg"], out["bags"]), out["kg"], c["bags"], c["kg"]],
+            [DATE_FMT, BAGS_FMT, KG_FMT, BAGS_FMT, KG_FMT, BAGS_FMT, AVG_FMT, KG_FMT, BAGS_FMT, KG_FMT],
+        ))
+    _sheet(
+        ws, "Yard Husk Stock", period, "Husk bought from outside. Weights in kg. Out goes to the Husk Loading Area.",
+        [("Date", 1), ("Opening", 2), ("In (purchase)", 2), ("Out", 3), ("Closing", 2)],
+        ["", "Bags", "Kgs", "Bags", "Kgs", "Bags", "Avg Wt (kg/bag)", "Kgs", "Bags", "Kgs"],
+        data, [13, 9, 13, 9, 13, 9, 11, 13, 9, 13],
+    )
+
+
+def _mill(ws, period, rows):
+    data = []
+    for d in rows:
+        o, th, tn, out, c, prod = d["opening"], d["thick"], d["thin"], d["out"], d["closing"], d["in"]
+        data.append((
+            [d["date"], o["bags"], qtl(o["kg"]),
+             th["bags"], th.get("loose_qtl", Decimal(0)), qtl(th["kg"]),
+             tn["bags"], tn.get("loose_qtl", Decimal(0)), qtl(tn["kg"]),
+             out["bags"], avg(qtl(out["kg"]), out["bags"]), qtl(out["kg"]),
+             c["bags"], qtl(c["kg"]),
+             prod["bags"], qtl(prod["kg"])],
+            [DATE_FMT, BAGS_FMT, QTL_FMT, BAGS_FMT, QTL_FMT, QTL_FMT, BAGS_FMT, QTL_FMT, QTL_FMT,
+             BAGS_FMT, AVG_FMT, QTL_FMT, BAGS_FMT, QTL_FMT, BAGS_FMT, QTL_FMT],
+        ))
+    _sheet(
+        ws, "New Milling Husk Stock", period,
+        "Husk made in the factory. Weights in qtl (1 qtl = 100 kg). Out is one total for thick + thin and goes to the Husk Loading Area.",
+        [("Date", 1), ("Opening", 2), ("Thick Husk", 3), ("Thin Husk", 3), ("Out (total)", 3), ("Closing", 2), ("Total produced", 2)],
+        ["", "Bags", "Qtl", "Bags", "Loose Qty", "Qtl", "Bags", "Loose Qty", "Qtl", "Bags", "Avg Wt (qtl/bag)", "Qtl", "Bags", "Qtl", "Bags", "Qtl"],
+        data, [13] + [9, 10] + [8, 9, 10] * 2 + [8, 11, 10] + [9, 10] * 2,
+    )
+
+
+def _loading(ws, period, rows):
+    data = []
+    for d in rows:
+        o, i, out, c = d["opening"], d["in"], d["out"], d["closing"]
+        data.append((
+            [d["date"], o["bags"], o["kg"], i["bags"], i["kg"], out["bags"], out["kg"], c["bags"], c["kg"]],
+            [DATE_FMT, BAGS_FMT, KG_FMT, BAGS_FMT, KG_FMT, BAGS_FMT, KG_FMT, BAGS_FMT, KG_FMT],
+        ))
+    _sheet(
+        ws, "Husk Loading Area", period, "In = Yard Out + New Milling Out (filled automatically). Weights in kg.",
+        [("Date", 1), ("Opening", 2), ("In (Yard + New Milling)", 2), ("Consumption", 2), ("Closing", 2)],
+        ["", "Bags", "Kgs", "Bags", "Kgs", "Bags", "Kgs", "Bags", "Kgs"],
+        data, [13, 9, 13, 9, 13, 9, 13, 9, 13],
+    )
+
+
+def _report(ws, period, rows):
+    areas = ["YARD", "MILL", "LOADING"]
+    data = []
+    for i, d in enumerate(rows["YARD"]):
+        closings = [rows[a][i]["closing"] for a in areas]
+        bags = sum(c["bags"] for c in closings)
+        kg = sum((c["kg"] for c in closings), Decimal(0))
+        values = [d["date"]]
+        for c in closings:
+            values += [c["bags"], c["kg"]]
+        data.append((values + [bags, kg], [DATE_FMT] + [BAGS_FMT, KG_FMT] * 4))
+    _sheet(
+        ws, "Report", period, "Closing stock at the end of each day, in kg. Combined = all three added together.",
+        [("Date", 1)] + [(f"{AREA_LABELS[a]} closing", 2) for a in areas] + [("Combined closing", 2)],
+        [""] + ["Bags", "Kgs"] * 4,
+        data, [13] + [9, 14] * 4,
+    )
+    for r in range(6, 6 + len(data)):
+        ws.cell(row=r, column=9).font = BOLD
+
+
+def _entries(ws, period, entries):
     ws.title = "Entries"
-    ws["A1"] = f"Entries · {title}"
+    ws["A1"] = f"Entries · {period}"
     ws["A1"].font = TITLE
-    _head(ws, 3, ["Date", "Location", "Type", "Bags", "Weight (kg)", "Loose (qtl)", "Qtl", "Batch no.",
+    _head(ws, 3, ["Date", "Section", "Location", "Type", "Bags", "Weight (kg)", "Loose (qtl)", "Qtl", "Batch no.",
                   "Note", "Entered by", "Edited by", "Entry ID"])
     for i, e in enumerate(entries):
-        mill = e["location"] in MILL
+        in_qtl = e["location"] in QTL_LOCATIONS
         _row(
             ws, 4 + i,
-            [e["date"], LABELS[e["location"]], KIND_LABELS[e["location"]][e["kind"]], e["bags"], e["kg"],
-             e["loose_qtl"] if mill else None, qtl(e["kg"]) if mill else None, text(e["batch_no"]),
-             text(e["note"]), text(e["created_by"]), text(e["updated_by"] or ""), e["id"]],
-            [DATE_FMT, None, None, BAGS_FMT, KG_FMT, QTL_FMT, QTL_FMT, None, None, None, None, None],
+            [e["date"], LOCATION_AREA[e["location"]], LOCATION_LABELS[e["location"]], KIND_LABELS[e["location"]][e["kind"]],
+             e["bags"], e["kg"], e["loose_qtl"] if e["location"] in ("MILL_THICK", "MILL_THIN") else None,
+             qtl(e["kg"]) if in_qtl else None, text(e["batch_no"]), text(e["note"]), text(e["created_by"]),
+             text(e["updated_by"] or ""), e["id"]],
+            [DATE_FMT, None, None, None, BAGS_FMT, KG_FMT, QTL_FMT, QTL_FMT, None, None, None, None, None],
         )
     ws.freeze_panes = "A4"
-    ws.auto_filter.ref = f"A3:L{max(3, 3 + len(entries))}"
-    _widths(ws, [13, 15, 13, 8, 14, 11, 9, 12, 30, 14, 14, 9])
+    ws.auto_filter.ref = f"A3:M{max(3, 3 + len(entries))}"
+    _widths(ws, [13, 22, 16, 15, 8, 13, 11, 9, 12, 30, 14, 14, 9])
     _print_setup(ws, "3:3")
 
 
-def build_month_workbook(first: date, ledger: dict, entries: list, report_times=None) -> bytes:
+def build_workbook(start: date, end: date, rows: dict, entries: list) -> bytes:
     """
-    first:   first day of the month
-    ledger:  {location: [{date, opening, in, out, closing}, ...]}  (services.summary)
+    rows:    {"YARD": [...], "MILL": [...], "LOADING": [...]}  (services.all_area_rows; MILL with loose qtl)
     entries: [{id, date, location, kind, bags, kg, loose_qtl, batch_no, note, created_by, updated_by}, ...]
     """
-    title = first.strftime("%B %Y")
+    period = f"{start:%d.%m.%Y} – {end:%d.%m.%Y}"
     wb = Workbook()
-    _master(wb.active, title, ledger, report_times)
-    for loc in LOCATIONS:
-        _location(wb.create_sheet(), title, loc, ledger[loc])
-    _entries(wb.create_sheet(), title, entries)
+    _yard(wb.active, period, rows["YARD"])
+    _mill(wb.create_sheet(), period, rows["MILL"])
+    _loading(wb.create_sheet(), period, rows["LOADING"])
+    _report(wb.create_sheet(), period, rows)
+    _entries(wb.create_sheet(), period, entries)
     out = BytesIO()
     wb.save(out)
     return out.getvalue()

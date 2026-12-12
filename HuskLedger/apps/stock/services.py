@@ -1,54 +1,49 @@
 """Writes (with stock check + audit) and report queries. Maths lives in calc.py."""
 import zlib
-from calendar import monthrange
 from datetime import date
 
 from django.db import connection, transaction
-from django.db.models import Q, Sum
+from django.db.models import Sum
 from django.forms.models import model_to_dict
 from django.utils import timezone
 
 from apps.common.exceptions import AppError
 
 from . import calc
-from .models import AuditLog, Entry, Location
+from .models import AuditLog, Entry
 
-LOCATIONS = [loc.value for loc in Location]
-
+MAX_RANGE_DAYS = 366
 
 # ---------------------------------------------------------------------------
 # Writes
 # ---------------------------------------------------------------------------
-def _lock(*locations):
-    """Serialise writes per location (Postgres advisory lock, released at commit)."""
+def _lock():
+    """One lock for all stock writes: a Yard or New Milling Out also changes the
+    Husk Loading Area, so areas are no longer independent (Postgres advisory
+    lock, released at commit)."""
     with connection.cursor() as cursor:
-        for loc in sorted(set(locations)):  # fixed order: no deadlocks
-            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [zlib.crc32(f"hl:{loc}".encode())])
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [zlib.crc32(b"hl:stock")])
 
 
-def _net_by_day(location):
-    rows = (
-        Entry.objects.filter(location=location)
-        .values("date")
-        .annotate(
-            in_bags=Sum("bags", filter=Q(kind=Entry.Kind.IN), default=0),
-            out_bags=Sum("bags", filter=Q(kind=Entry.Kind.OUT), default=0),
-            in_kg=Sum("kg", filter=Q(kind=Entry.Kind.IN), default=calc.ZERO),
-            out_kg=Sum("kg", filter=Q(kind=Entry.Kind.OUT), default=calc.ZERO),
-        )
-        .order_by("date")
-    )
-    return [(r["date"], r["in_bags"] - r["out_bags"], r["in_kg"] - r["out_kg"]) for r in rows]
+def _totals(queryset, by_day):
+    """Entry rows -> {(day, location, kind) | (location, kind): (bags, kg)} in one query."""
+    fields = ("date", "location", "kind") if by_day else ("location", "kind")
+    return {
+        tuple(r[f] for f in fields): (r["bags"], r["kg"])
+        for r in queryset.values(*fields).annotate(bags=Sum("bags"), kg=Sum("kg"))
+    }
 
 
-def _check_not_negative(*locations):
-    for loc in set(locations):
-        day = calc.first_negative_day(_net_by_day(loc))
+def _check_not_negative():
+    """No area may go below zero on any day (Loading In counts Yard + New Milling Out)."""
+    moves = _totals(Entry.objects.all(), by_day=True)
+    for area in calc.AREAS:
+        day = calc.first_negative_day(calc.area_net_by_day(area, moves))
         if day:
             raise AppError(
                 "STOCK_NEGATIVE",
-                f"{Location(loc).label} stock would go below zero on {day:%d.%m.%Y}. Check the In entries first.",
-                extra={"location": loc, "date": day.isoformat()},
+                f"{calc.AREA_SHORT[area]} stock would go below zero on {day:%d.%m.%Y}. Check the In entries first.",
+                extra={"area": area, "date": day.isoformat()},
             )
 
 
@@ -63,34 +58,34 @@ def _audit(entry_id, action, user, before=None, after=None):
 
 def create_entry(data, user):
     with transaction.atomic():
-        _lock(data["location"])
+        _lock()
         entry = Entry.objects.create(**data, created_by=user)
-        _check_not_negative(entry.location)  # raising rolls the insert back
+        _check_not_negative()  # raising rolls the insert back
         _audit(entry.pk, AuditLog.Action.CREATE, user, after=_snapshot(entry))
     return entry
 
 
 def update_entry(entry, data, user):
     with transaction.atomic():
-        _lock(entry.location, data.get("location", entry.location))
+        _lock()
         entry = Entry.objects.select_for_update().get(pk=entry.pk)
-        before, old_location = _snapshot(entry), entry.location
+        before = _snapshot(entry)
         for field, value in data.items():
             setattr(entry, field, value)
         entry.updated_by = user
         entry.save()
-        _check_not_negative(old_location, entry.location)
+        _check_not_negative()
         _audit(entry.pk, AuditLog.Action.UPDATE, user, before=before, after=_snapshot(entry))
     return entry
 
 
 def delete_entry(entry, user):
     with transaction.atomic():
-        _lock(entry.location)
+        _lock()
         entry = Entry.objects.select_for_update().get(pk=entry.pk)
-        pk, before, location = entry.pk, _snapshot(entry), entry.location
+        pk, before = entry.pk, _snapshot(entry)
         entry.delete()
-        _check_not_negative(location)  # deleting an In can leave later Outs uncovered
+        _check_not_negative()  # deleting an In (or a Yard Out feeding Loading) can leave later Outs uncovered
         _audit(pk, AuditLog.Action.DELETE, user, before=before)
 
 
@@ -106,31 +101,63 @@ def parse_day(value, field="date"):
         raise AppError("INVALID_DATE", f"'{field}' must be a date like 2026-12-07.")
 
 
-def parse_month(value):
-    """'2026-12' -> (first day, last day). Future days are cut off at today."""
-    try:
-        year, month = (int(p) for p in (value or "").split("-"))
-        first = date(year, month, 1)
-    except ValueError:
-        raise AppError("INVALID_MONTH", "'month' must look like 2026-12.")
-    last = date(year, month, monthrange(year, month)[1])
-    return first, min(last, timezone.localdate())
+def parse_range(from_value, to_value):
+    """
+    Calendar filter. `to` defaults to today; `from` is optional and defaults to the
+    1st of the `to` month (to = 10 Dec -> 1 Dec .. 10 Dec). Days after today are cut off.
+    """
+    end = parse_day(to_value, "to")
+    start = parse_day(from_value, "from") if from_value else end.replace(day=1)
+    if start > end:
+        raise AppError("INVALID_RANGE", "'From' must be on or before 'To'.")
+    if (end - start).days >= MAX_RANGE_DAYS:
+        raise AppError("RANGE_TOO_LONG", f"Choose at most {MAX_RANGE_DAYS} days.")
+    return start, min(end, timezone.localdate())
 
 
-def summary(start, end, locations=LOCATIONS):
-    """Day-by-day opening / in / out / closing per location, using two queries."""
-    opening = {loc: [0, calc.ZERO] for loc in locations}
-    for r in Entry.objects.filter(date__lt=start, location__in=locations).values("location", "kind").annotate(
-        bags=Sum("bags"), kg=Sum("kg")
-    ):
-        sign = 1 if r["kind"] == Entry.Kind.IN else -1
-        opening[r["location"]][0] += sign * r["bags"]
-        opening[r["location"]][1] += sign * r["kg"]
+def parse_areas(value):
+    """'YARD,MILL' -> ['YARD', 'MILL'] in the fixed order; empty -> all three."""
+    if not value:
+        return list(calc.AREAS)
+    asked = {a.strip().upper() for a in value.split(",") if a.strip()}
+    unknown = asked - set(calc.AREAS)
+    if unknown or not asked:
+        raise AppError("INVALID_AREA", f"'areas' must be from {', '.join(calc.AREAS)}.")
+    return [a for a in calc.AREAS if a in asked]
 
-    moves = {
-        (r["date"], r["location"], r["kind"]): (r["bags"], r["kg"])
-        for r in Entry.objects.filter(date__range=(start, end), location__in=locations)
-        .values("date", "location", "kind")
-        .annotate(bags=Sum("bags"), kg=Sum("kg"))
-    }
-    return calc.run_days(locations, start, end, {k: tuple(v) for k, v in opening.items()}, moves)
+
+def area_rows(area, start, end):
+    """Day-by-day table of one area (two queries; Milling adds loose qtl per type)."""
+    rows = all_area_rows(start, end, [area])[area]
+    if area == "MILL" and rows:
+        loose = {
+            (r["date"], r["location"]): r["loose"] or calc.ZERO
+            for r in Entry.objects.filter(date__range=(start, end), kind=Entry.Kind.IN, location__in=("MILL_THICK", "MILL_THIN"))
+            .values("date", "location").annotate(loose=Sum("loose_qtl"))
+        }
+        for row in rows:
+            row["thick"]["loose_qtl"] = loose.get((row["date"], "MILL_THICK"), calc.ZERO)
+            row["thin"]["loose_qtl"] = loose.get((row["date"], "MILL_THIN"), calc.ZERO)
+    return rows
+
+
+def all_area_rows(start, end, areas=calc.AREAS):
+    """{area: rows} for several areas, sharing the same two queries."""
+    if start > end:
+        return {area: [] for area in areas}
+    before = _totals(Entry.objects.filter(date__lt=start), by_day=False)
+    moves = _totals(Entry.objects.filter(date__range=(start, end)), by_day=True)
+    return {area: calc.area_days(area, start, end, before, moves) for area in areas}
+
+
+def report_days(areas, start, end):
+    """Closing stock per chosen area per day, plus their sum when more than one is chosen."""
+    rows = all_area_rows(start, end, areas)
+    days = []
+    for i in range(len(rows[areas[0]])):
+        closings = {area: rows[area][i]["closing"] for area in areas}
+        day = {"date": rows[areas[0]][i]["date"], **closings}
+        if len(areas) > 1:
+            day["combined"] = calc.combine(list(closings.values()))
+        days.append(day)
+    return days

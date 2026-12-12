@@ -1,7 +1,7 @@
 # HuskLedger: Backend
 
-Daily husk stock data entry (Yard, Loading Point, New Milling thick and thin husk).
-It replaces the Bought Out, Milling Unit and Master Excel reports.
+Daily husk stock data entry in three sections: Yard Husk Stock, New Milling Husk Stock (thick and thin husk)
+and the Husk Loading Area, plus a Report of their closing stock. It replaces the Bought Out, Milling Unit and Master Excel reports.
 
 - Python 3.12+, Django 5.2, Django REST Framework
 - PostgreSQL database `huskledger` (separate from HawkN OS and AMPL)
@@ -53,7 +53,8 @@ python manage.py test
 ## API
 
 All responses use `{success, data, message}` or `{success: false, code, message, errors}`.
-Weights are numbers in **kg**. Locations: `YARD`, `LOADING`, `MILL_THICK`, `MILL_THIN`.
+Weights are stored and returned in **kg**. Areas: `YARD`, `MILL`, `LOADING`.
+Date filters: `to` (default today) and an optional `from` (default: the 1st of the `to` month); at most 366 days.
 
 | Method | Path | Who |
 | --- | --- | --- |
@@ -61,26 +62,39 @@ Weights are numbers in **kg**. Locations: `YARD`, `LOADING`, `MILL_THICK`, `MILL
 | GET | `/api/v1/auth/csrf` | public (sets `hl_csrftoken`) |
 | POST | `/api/v1/auth/login` | public, CSRF + 10/min per IP |
 | POST | `/api/v1/auth/logout` · GET `/api/v1/auth/me` | signed in |
-| GET | `/api/v1/entries?date=2026-12-07` or `?month=2026-12` (+ `location`, `kind`) | Admin, User |
+| GET | `/api/v1/entries?date=2026-12-07` or `?from=&to=` (+ `area`, `location`, `kind`) | Admin, User |
 | POST | `/api/v1/entries` | Admin, User |
-| GET | `/api/v1/entries/{id}` | Admin, User |
-| PATCH / DELETE | `/api/v1/entries/{id}` | **Admin only** |
-| GET | `/api/v1/stock/today?date=` (default today) | Admin, User |
-| GET | `/api/v1/stock/ledger?month=2026-12&location=YARD` | Admin, User |
-| GET | `/api/v1/stock/master?month=2026-12` | Admin, User |
+| GET · PATCH · DELETE | `/api/v1/entries/{id}` | Admin, User |
+| GET | `/api/v1/stock/today?date=` (default today): each area's opening, in, out, closing | Admin, User |
+| GET | `/api/v1/stock/area?area=YARD&from=&to=`: one row per day, like the Excel sheet | Admin, User |
+| GET | `/api/v1/stock/report?areas=YARD,MILL&from=&to=`: closing per area per day, + `combined` | Admin, User |
+| GET | `/api/v1/export?from=&to=` (downloads `HuskLedger_<from>_to_<to>.xlsx`) | Admin, User |
 | GET | `/api/v1/config` (milling bag weight for the entry preview) | Admin, User |
-| GET | `/api/v1/export/month?month=2026-12` | Admin, User (downloads `HuskLedger_2026-12.xlsx`) |
 | GET | `/api/v1/users` | **Admin only** |
 | POST | `/api/v1/users` `{username, password, role, first_name, last_name}` | **Admin only** |
 | PATCH | `/api/v1/users/{id}` `{first_name, last_name, role, is_active, password}` | **Admin only** |
 
+### The three areas
+
+| Area | In | Out | Closing |
+| --- | --- | --- | --- |
+| **Yard Husk Stock** (`YARD`) | Purchases: `YARD` `IN` | `YARD` `OUT` → goes to the Husk Loading Area | In − Out |
+| **New Milling Husk Stock** (`MILL`) | Produced: `MILL_THICK` `IN` + `MILL_THIN` `IN` | One total: `MILL` `OUT` → goes to the Husk Loading Area | Thick + Thin − Out |
+| **Husk Loading Area** (`LOADING`) | **Automatic**: Yard Out + New Milling Out | Consumption: `LOADING` `OUT` | In − Consumption |
+
+Loading In is calculated from the Out entries, never copied, so records never clash: they only add up.
+Example: Yard Out 145 bags / 5000 kg + New Milling Out 5 bags / 215 kg = Loading In 150 bags / 5215 kg.
+
 ### Entry rules
 
-- **Yard / Loading Point:** send `bags` + `kg`.
-- **Thick / Thin husk:** send `bags` + `loose_qtl` (+ `batch_no` for In). kg = (bags × `HL_MILL_BAG_QTL` + loose) × 100, calculated by the server.
-- `kind`: `IN`, or `OUT` (dispatch, consumption, moved on). No future dates.
-- Stock can never go below zero on any day, including after a back-dated Out, an edit or a delete (`STOCK_NEGATIVE`).
-- Opening stock = an `IN` entry on the first day, with note "Opening stock".
+- **Yard (In / Out), New Milling Out, Loading Consumption:** send `bags` + the weight as `kg` **or** `qtl`.
+  qtl is turned into kg on the server with exact decimal maths (10.8 qtl = 1080.00 kg), up to 4 decimals.
+- **Thick / Thin husk (Produced):** send `bags` + `loose_qtl` + `batch_no`. kg = (bags × `HL_MILL_BAG_QTL` + loose) × 100.
+- Not accepted: Loading `IN` (automatic), `MILL_THICK`/`MILL_THIN` `OUT` (Out is one total), `MILL` `IN`.
+  Entries of those types saved before P8 still count and can get a note or date fix.
+- Stock can never go below zero on any day in any area, including after a back-dated Out, an edit or a delete
+  (deleting a Yard Out the Loading Area already used is refused) (`STOCK_NEGATIVE`). No future dates.
+- Opening stock = a Yard `IN` and Thick/Thin Produced entry on the first day, with note "Opening stock".
 - Every create, edit and delete is written to the audit log (Django admin → Audit logs).
 
 ### Users
@@ -92,15 +106,9 @@ Weights are numbers in **kg**. Locations: `YARD`, `LOADING`, `MILL_THICK`, `MILL
 
 ### Excel export
 
-One workbook per month: **Master** (closing kg per location + total, same column order as the Husk Stock Master Report),
-one sheet per location (daily opening / in / out / closing, bags + kg, or qtl for milling) and **Entries** (every entry, with who entered and edited it).
+One workbook per date range: **Yard Husk Stock**, **New Milling Husk Stock**, **Husk Loading Area** (the same columns as
+the screens), **Report** (closing of all three + combined) and **Entries** (every entry, with who entered and edited it).
 Text that users typed can never run as a formula in Excel.
-
-### Reports
-
-- `today`: opening, in, out and closing (bags + kg) per location, plus total closing kg.
-- `ledger`: one row per day for one location, like the monthly Excel sheet. Future days are left out.
-- `master`: closing kg per location per day + total, like the Husk Stock Master Report.
 
 ## Layout
 
@@ -108,7 +116,7 @@ Text that users typed can never run as a formula in Excel.
 config/          settings (all from environment), urls, wsgi/asgi, .env loader
 apps/common/     response envelope, error handler, health check, test runner
 apps/accounts/   user model (ADMIN / USER), login, users admin API, create_hl_user command
-apps/stock/      entries, audit log, stock maths (calc.py), reports, Excel export (export.py)
+apps/stock/      entries, audit log, stock maths for the 3 areas (calc.py), reports, Excel export (export.py)
 tests/           automated tests
 ```
 

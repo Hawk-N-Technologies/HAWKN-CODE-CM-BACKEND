@@ -1,5 +1,5 @@
 """
-Only stock movements are stored. Opening, closing and the master report are
+Only stock movements are stored. Opening, closing, the Husk Loading Area In and the report are
 always calculated from these rows (see calc.py / services.py), never typed.
 """
 from django.conf import settings
@@ -8,13 +8,21 @@ from django.db import models
 
 class Location(models.TextChoices):
     YARD = "YARD", "Yard"
-    LOADING = "LOADING", "Loading Point"
+    LOADING = "LOADING", "Husk Loading Area"
     MILL_THICK = "MILL_THICK", "Thick Husk"
     MILL_THIN = "MILL_THIN", "Thin Husk"
+    MILL = "MILL", "New Milling"  # New Milling Out, one total for thick + thin (P8)
 
 
-# Milling locations are entered as bags + loose qtl; kg is calculated.
+# Milling production is entered as bags + loose qtl; kg is calculated.
 MILL_LOCATIONS = {Location.MILL_THICK, Location.MILL_THIN}
+
+# Which entries belong to which area's page (P8)
+AREA_LOCATIONS = {
+    "YARD": [Location.YARD],
+    "MILL": [Location.MILL_THICK, Location.MILL_THIN, Location.MILL],
+    "LOADING": [Location.LOADING],
+}
 
 
 class Entry(models.Model):
@@ -45,7 +53,7 @@ class Entry(models.Model):
         constraints = [
             models.CheckConstraint(condition=models.Q(kg__gt=0), name="hl_entry_kg_positive"),
             models.CheckConstraint(
-                condition=models.Q(location__in=["YARD", "LOADING", "MILL_THICK", "MILL_THIN"]),
+                condition=models.Q(location__in=["YARD", "LOADING", "MILL_THICK", "MILL_THIN", "MILL"]),
                 name="hl_entry_location_valid",
             ),
             models.CheckConstraint(condition=models.Q(kind__in=["IN", "OUT"]), name="hl_entry_kind_valid"),
@@ -79,7 +87,10 @@ class AuditLog(models.Model):
 
 
 class DailyReportTime(models.Model):
-    """User-selected reporting time for a daily Husk Stock Master row."""
+    """User-selected reporting time for a daily Husk Stock Master row.
+
+    Not used since P8 (the Master report was removed); the table and its rows are kept.
+    """
 
     report_date = models.DateField(unique=True)
     report_time = models.TimeField(default="18:00")
