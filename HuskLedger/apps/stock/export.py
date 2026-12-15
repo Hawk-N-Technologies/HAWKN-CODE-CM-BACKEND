@@ -1,7 +1,7 @@
 """
 Excel workbook for a date range. No Django imports (like calc.py), so it is easy to test.
 
-Sheets (P8): Yard Husk Stock, New Milling Husk Stock, Husk Loading Area, Report, Entries.
+Sheets: Yard Husk Stock, New Milling Husk Stock, Husk Loading Area, Report, Loading Consumption, Entries.
 Input is what services.all_area_rows() and the Entry rows already give the API, so the
 file always shows the same numbers as the screen.
 """
@@ -136,18 +136,19 @@ def _mill(ws, period, rows):
             [d["date"], o["bags"], qtl(o["kg"]),
              th["bags"], th.get("loose_qtl", Decimal(0)), qtl(th["kg"]),
              tn["bags"], tn.get("loose_qtl", Decimal(0)), qtl(tn["kg"]),
+             prod["bags"], qtl(prod["kg"]),
              out["bags"], avg(qtl(out["kg"]), out["bags"]), qtl(out["kg"]),
-             c["bags"], qtl(c["kg"]),
-             prod["bags"], qtl(prod["kg"])],
+             c["bags"], qtl(c["kg"])],
             [DATE_FMT, BAGS_FMT, QTL_FMT, BAGS_FMT, QTL_FMT, QTL_FMT, BAGS_FMT, QTL_FMT, QTL_FMT,
-             BAGS_FMT, AVG_FMT, QTL_FMT, BAGS_FMT, QTL_FMT, BAGS_FMT, QTL_FMT],
+             BAGS_FMT, QTL_FMT, BAGS_FMT, AVG_FMT, QTL_FMT, BAGS_FMT, QTL_FMT],
         ))
+    # Client's order (P9): Opening, Thick, Thin, Total (thick + thin), Out, Closing
     _sheet(
         ws, "New Milling Husk Stock", period,
         "Husk made in the factory. Weights in qtl (1 qtl = 100 kg). Out is one total for thick + thin and goes to the Husk Loading Area.",
-        [("Date", 1), ("Opening", 2), ("Thick Husk", 3), ("Thin Husk", 3), ("Out (total)", 3), ("Closing", 2), ("Total produced", 2)],
-        ["", "Bags", "Qtl", "Bags", "Loose Qty", "Qtl", "Bags", "Loose Qty", "Qtl", "Bags", "Avg Wt (qtl/bag)", "Qtl", "Bags", "Qtl", "Bags", "Qtl"],
-        data, [13] + [9, 10] + [8, 9, 10] * 2 + [8, 11, 10] + [9, 10] * 2,
+        [("Date", 1), ("Opening", 2), ("Thick Husk", 3), ("Thin Husk", 3), ("Total (Thick + Thin)", 2), ("Out (total)", 3), ("Closing", 2)],
+        ["", "Bags", "Qtl", "Bags", "Loose Qty", "Qtl", "Bags", "Loose Qty", "Qtl", "Bags", "Qtl", "Bags", "Avg Wt (qtl/bag)", "Qtl", "Bags", "Qtl"],
+        data, [13] + [9, 10] + [8, 9, 10] * 2 + [9, 10] + [8, 11, 10] + [9, 10],
     )
 
 
@@ -188,6 +189,27 @@ def _report(ws, period, rows):
         ws.cell(row=r, column=9).font = BOLD
 
 
+def _consumption(ws, period, rows):
+    """Husk Loading Area consumption per day, with the total for the period (P9)."""
+    data = []
+    bags, kg = 0, Decimal(0)
+    for d in rows:
+        out = d["out"]
+        bags += out["bags"]
+        kg += out["kg"]
+        data.append(([d["date"], out["bags"], avg(out["kg"], out["bags"]), out["kg"]], [DATE_FMT, BAGS_FMT, AVG_FMT, KG_FMT]))
+    data.append((["Total", bags, avg(kg, bags), kg], [None, BAGS_FMT, AVG_FMT, KG_FMT]))
+    _sheet(
+        ws, "Loading Consumption", period, "Husk used from the Husk Loading Area each day. Weights in kg.",
+        [("Date", 1), ("Consumption", 3)],
+        ["", "Bags", "Avg Wt (kg/bag)", "Kgs"],
+        data, [13, 10, 14, 15],
+    )
+    total_row = 6 + len(data) - 1
+    for col in range(1, 5):
+        ws.cell(row=total_row, column=col).font = BOLD
+
+
 def _entries(ws, period, entries):
     ws.title = "Entries"
     ws["A1"] = f"Entries · {period}"
@@ -221,6 +243,7 @@ def build_workbook(start: date, end: date, rows: dict, entries: list) -> bytes:
     _mill(wb.create_sheet(), period, rows["MILL"])
     _loading(wb.create_sheet(), period, rows["LOADING"])
     _report(wb.create_sheet(), period, rows)
+    _consumption(wb.create_sheet(), period, rows["LOADING"])
     _entries(wb.create_sheet(), period, entries)
     out = BytesIO()
     wb.save(out)

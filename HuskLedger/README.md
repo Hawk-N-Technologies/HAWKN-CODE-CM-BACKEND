@@ -83,6 +83,8 @@ Date filters: `to` (default today) and an optional `from` (default: the 1st of t
 | **Husk Loading Area** (`LOADING`) | **Automatic**: Yard Out + New Milling Out | Consumption: `LOADING` `OUT` | In − Consumption |
 
 Loading In is calculated from the Out entries, never copied, so records never clash: they only add up.
+`/entries?area=LOADING` therefore also lists those Yard Out and New Milling Out entries, so every number in the
+Loading table has its entry (`&location=LOADING&kind=OUT` = consumption only).
 Example: Yard Out 145 bags / 5000 kg + New Milling Out 5 bags / 215 kg = Loading In 150 bags / 5215 kg.
 
 ### Entry rules
@@ -106,8 +108,9 @@ Example: Yard Out 145 bags / 5000 kg + New Milling Out 5 bags / 215 kg = Loading
 
 ### Excel export
 
-One workbook per date range: **Yard Husk Stock**, **New Milling Husk Stock**, **Husk Loading Area** (the same columns as
-the screens), **Report** (closing of all three + combined) and **Entries** (every entry, with who entered and edited it).
+One workbook per date range: **Yard Husk Stock**, **New Milling Husk Stock** (Opening, Thick, Thin, Total, Out, Closing),
+**Husk Loading Area** (the same columns as the screens), **Report** (closing of all three + combined),
+**Loading Consumption** (consumption per day + total) and **Entries** (every entry, with who entered and edited it).
 Text that users typed can never run as a formula in Excel.
 
 ## Layout

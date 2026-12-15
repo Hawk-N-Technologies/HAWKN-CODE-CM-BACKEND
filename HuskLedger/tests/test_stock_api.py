@@ -244,6 +244,22 @@ class StockApiTests(TestCase):
         day = self.api.get("/api/v1/entries", {"date": YESTERDAY, "area": "YARD"}).json()["data"]
         self.assertEqual([(e["location"], e["kind"]) for e in day], [("YARD", "OUT")])
 
+    def test_loading_entries_include_the_outs_that_fill_it(self):
+        self.stock_up()
+        self.post(location="YARD", kind="OUT", bags=145, kg="5000")
+        self.post(location="MILL", kind="OUT", bags=5, kg="215")
+        self.post(location="LOADING", kind="OUT", bags=100, kg="3000")
+        legacy = Entry.objects.create(date=YESTERDAY, location="MILL_THIN", kind="OUT", bags=1, kg="10", created_by=self.clerk)
+        rng = {"from": TWO_AGO, "to": YESTERDAY}
+        listed = self.api.get("/api/v1/entries", {"area": "LOADING", **rng}).json()["data"]
+        self.assertEqual([(e["location"], e["kind"]) for e in listed],
+                         [("YARD", "OUT"), ("MILL", "OUT"), ("LOADING", "OUT"), ("MILL_THIN", "OUT")])
+        self.assertEqual(listed[-1]["id"], legacy.pk)
+        consumption = self.api.get("/api/v1/entries", {"area": "LOADING", "location": "LOADING", "kind": "OUT", **rng}).json()["data"]
+        self.assertEqual([(e["bags"], e["kg"]) for e in consumption], [(100, 3000.0)])
+        yard = self.api.get("/api/v1/entries", {"area": "YARD", **rng}).json()["data"]
+        self.assertEqual([(e["location"], e["kind"]) for e in yard], [("YARD", "IN"), ("YARD", "OUT")], "other areas unchanged")
+
     def test_removed_endpoints_are_gone(self):
         for path in ("/api/v1/stock/master", "/api/v1/stock/ledger", "/api/v1/stock/report-time", "/api/v1/export/month"):
             self.assertEqual(self.api.get(path).status_code, 404, path)
@@ -278,7 +294,8 @@ class ExportApiTests(TestCase):
         self.assertEqual(r["Content-Disposition"], f'attachment; filename="HuskLedger_{YESTERDAY}_to_{YESTERDAY}.xlsx"')
         self.assertEqual(r["Cache-Control"], "no-store")
         wb = load_workbook(BytesIO(r.content))
-        self.assertEqual(wb.sheetnames, ["Yard Husk Stock", "New Milling Husk Stock", "Husk Loading Area", "Report", "Entries"])
+        self.assertEqual(wb.sheetnames, ["Yard Husk Stock", "New Milling Husk Stock", "Husk Loading Area", "Report",
+                                         "Loading Consumption", "Entries"])
         self.assertEqual([c.value for c in wb["Yard Husk Stock"][6]][1:], [0, 0, 370, 22892.9, 145, 34.483, 5000, 225, 17892.9])
         self.assertEqual([c.value for c in wb["Husk Loading Area"][6]][3:5], [145, 5000])
         self.assertEqual(wb["Entries"]["J4"].value, "'=1+1")
