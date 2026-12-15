@@ -10,7 +10,7 @@ from apps.stock import calc
 from apps.stock.export import build_workbook, text
 
 D1, D2 = date(2026, 12, 1), date(2026, 12, 2)
-SHEETS = ["Yard Husk Stock", "New Milling Husk Stock", "Husk Loading Area", "Report", "Entries"]
+SHEETS = ["Yard Husk Stock", "New Milling Husk Stock", "Husk Loading Area", "Report", "Loading Consumption", "Entries"]
 
 
 def sample():
@@ -61,12 +61,14 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(values(ws, 7), [datetime(2026, 12, 2), 200, 7000, 0, 0, 145, 34.483, 5000, 55, 2000])
         self.assertIn("A4:A5", {str(r) for r in ws.merged_cells.ranges})
 
-    def test_new_milling_order_out_and_closing_before_total(self):
+    def test_new_milling_order_opening_thick_thin_total_out_closing(self):
         ws = self.wb["New Milling Husk Stock"]
         groups = [v for v in values(ws, 4) if v]
-        self.assertEqual(groups, ["Date", "Opening", "Thick Husk", "Thin Husk", "Out (total)", "Closing", "Total produced"])
-        self.assertEqual(values(ws, 6), [datetime(2026, 12, 1), 0, 0, 22, 0.13, 7.83, 8, 0.26, 3.06, 0, None, 0, 30, 10.89, 30, 10.89])
-        self.assertEqual(values(ws, 7), [datetime(2026, 12, 2), 30, 10.89, 0, 0, 0, 0, 0, 0, 5, 0.43, 2.15, 25, 8.74, 0, 0])
+        self.assertEqual(groups, ["Date", "Opening", "Thick Husk", "Thin Husk", "Total (Thick + Thin)", "Out (total)", "Closing"])
+        self.assertEqual(values(ws, 5), [None, "Bags", "Qtl", "Bags", "Loose Qty", "Qtl", "Bags", "Loose Qty", "Qtl",
+                                         "Bags", "Qtl", "Bags", "Avg Wt (qtl/bag)", "Qtl", "Bags", "Qtl"])
+        self.assertEqual(values(ws, 6), [datetime(2026, 12, 1), 0, 0, 22, 0.13, 7.83, 8, 0.26, 3.06, 30, 10.89, 0, None, 0, 30, 10.89])
+        self.assertEqual(values(ws, 7), [datetime(2026, 12, 2), 30, 10.89, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0.43, 2.15, 25, 8.74])
 
     def test_loading_in_is_automatic_total(self):
         ws = self.wb["Husk Loading Area"]
@@ -78,6 +80,17 @@ class ExportTests(unittest.TestCase):
         self.assertEqual([v for v in values(ws, 4) if v],
                          ["Date", "Yard Husk Stock closing", "New Milling Husk Stock closing", "Husk Loading Area closing", "Combined closing"])
         self.assertEqual(values(ws, 7), [datetime(2026, 12, 2), 55, 2000, 25, 874, 50, 2215, 130, 5089])
+
+    def test_loading_consumption_per_day_and_total(self):
+        ws = self.wb["Loading Consumption"]
+        self.assertEqual(ws["A1"].value, "Loading Consumption · 01.12.2026 – 02.12.2026")
+        self.assertEqual([v for v in values(ws, 4) if v], ["Date", "Consumption"])
+        self.assertEqual(values(ws, 5), [None, "Bags", "Avg Wt (kg/bag)", "Kgs"])
+        self.assertEqual(values(ws, 6), [datetime(2026, 12, 1), 0, None, 0])
+        self.assertEqual(values(ws, 7), [datetime(2026, 12, 2), 100, 30, 3000])
+        self.assertEqual(values(ws, 8), ["Total", 100, 30, 3000])
+        self.assertTrue(ws["D8"].font.bold)
+        self.assertEqual(ws.max_row, 8)
 
     def test_entries_sheet(self):
         ws = self.wb["Entries"]

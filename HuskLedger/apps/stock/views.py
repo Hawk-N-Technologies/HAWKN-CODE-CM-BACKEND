@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import status
@@ -43,7 +44,7 @@ class EntryListCreateView(APIView):
             area = services.parse_areas(p["area"])
             if len(area) != 1:
                 raise AppError("INVALID_AREA", "Pass one area.")
-            qs = qs.filter(location__in=AREA_LOCATIONS[area[0]])
+            qs = qs.filter(_area_q(area[0]))
         if p.get("location"):
             qs = qs.filter(location=p["location"].upper())
         if p.get("kind"):
@@ -82,6 +83,16 @@ class EntryDetailView(APIView):
 
 def _range(request):
     return services.parse_range(request.query_params.get("from"), request.query_params.get("to"))
+
+
+def _area_q(area):
+    """Entries shown on an area's page. The Husk Loading Area also lists the Yard / New Milling Out
+    entries that fill its In automatically (P9), so every number in its table has its entry."""
+    q = Q(location__in=AREA_LOCATIONS[area])
+    if area == "LOADING":
+        for location, kind in calc.PARTS["LOADING"]["from_yard"] + calc.PARTS["LOADING"]["from_mill"]:
+            q |= Q(location=location, kind=kind)
+    return q
 
 
 class TodayView(APIView):
